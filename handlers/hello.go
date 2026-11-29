@@ -34,11 +34,11 @@ type HelloResponse struct {
 // @Router /v1/hello [get]
 func HelloHandler(cfg *config.Config, logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Build configuration information
+		// Build configuration information. The website list is left out: this route
+		// answers anyone, and the list names the websites of the app.
 		configInfo := map[string]interface{}{
-			"debug":                cfg.Debug,
-			"cors_allowed_origins": cfg.CORSAllowedOrigins,
-			"log_level":            cfg.LogLevel,
+			"debug":     cfg.Debug,
+			"log_level": cfg.LogLevel,
 		}
 
 		// Build response matching the pattern from other minimal scaffolds

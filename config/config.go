@@ -19,7 +19,8 @@ type Config struct {
 	Debug       bool   `json:"debug"`
 	LogLevel    string `json:"log_level"`
 
-	// CORS configuration
+	// CORS configuration: the websites whose browsers may call the API, and the
+	// methods and headers they may use. An empty list adds no CORS handling.
 	CORSAllowedOrigins []string `json:"cors_allowed_origins"`
 	CORSAllowedMethods []string `json:"cors_allowed_methods"`
 	CORSAllowedHeaders []string `json:"cors_allowed_headers"`
@@ -82,7 +83,7 @@ func LoadConfig() (*Config, error) {
 		Port:               "<port-number>",
 		Debug:              environment != "production",
 		LogLevel:           "info",
-		CORSAllowedOrigins: []string{"*"},
+		CORSAllowedOrigins: []string{}, // no website until config.{env}.json lists one
 		CORSAllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		CORSAllowedHeaders: []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Requested-With", "X-Correlation-Id"},
 		Logging: LoggingConfig{

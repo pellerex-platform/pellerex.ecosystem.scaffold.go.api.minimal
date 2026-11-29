@@ -8,7 +8,7 @@ A minimal, stateless Go + Gin REST API scaffold with comprehensive secret manage
 ## 🚀 Quick Start
 
 ### Prerequisites
-- **Go 1.23+** (required for dependencies)
+- **Go 1.26+** (required for dependencies)
 - macOS, Linux, or Windows
 - Docker (for containerized deployment)
 
@@ -22,7 +22,7 @@ cd go-gin.api.scaffold.minimal
 ```
 
 This script will:
-- ✅ Install/verify Go 1.23+
+- ✅ Install/verify Go 1.26+
 - ✅ Initialize Go modules
 - ✅ Fix import paths
 - ✅ Download dependencies
@@ -71,17 +71,13 @@ ENVIRONMENT=production ./start/run-docker.sh
 PORT=3000 ./start/run-docker.sh
 
 # Custom environment and port
-ENVIRONMENT=test PORT=9000 ./start/run-docker.sh
+ENVIRONMENT=staging PORT=9000 ./start/run-docker.sh
 ```
 
 The API will be available at:
 - **API:** http://localhost:<port-number>
 - **Health Check:** http://localhost:<port-number>/health/startup
 - **Sample Endpoint:** http://localhost:<port-number>/v1/hello
-
-**Backward Compatibility:**
-- http://localhost:<port-number>/api/health/startup
-- http://localhost:<port-number>/api/v1/hello
 
 ## 📋 Features
 
@@ -97,7 +93,8 @@ The API will be available at:
 - **Secret management system** - Local file and cloud-ready
 - **Health checks** - Startup, liveness, readiness endpoints
 - **API description** - a static OpenAPI file (`openapi.yaml`) at the repository root, not served at runtime
-- **CORS support** - Cross-origin resource sharing
+- **CORS support** - browsers may call the API only from the websites listed in the config file (none in quality assurance, staging and production)
+- **No caching** - every reply says `Cache-Control: no-store`
 - **Structured JSON logging** - Production-grade logging
 - **Graceful shutdown** - Clean application termination
 - **Security hardening** - Best practice security measures
@@ -105,7 +102,7 @@ The API will be available at:
 
 ### ✅ Development Features
 - **Hot reload support** - Auto-restart on file changes (using `air`)
-- **Environment-specific configurations** - Dev, test, prod configs
+- **Environment-specific configurations** - development, quality assurance, staging and production configs
 - **Cross-platform scripts** - Works on macOS, Linux, Windows
 - **Comprehensive error handling** - Detailed error responses
 - **Development tools** - Integrated gopls, debugging support
@@ -122,7 +119,7 @@ The API will be available at:
 ### Environment Configuration
 ```bash
 # Set environment variables (optional)
-export ENVIRONMENT=development  # development, test, production
+export ENVIRONMENT=development  # development, qualityassurance, staging, production
 export PORT=<port-number>               # Server port
 export DEBUG=true              # Enable debug logging
 export LOG_LEVEL=debug         # Log level
@@ -155,41 +152,41 @@ go test ./...
 ## 📁 Project Structure
 ```
 go-gin.api.scaffold.minimal/
-├── main.go                    # Application entry point
-├── go.mod                     # Go module definition
-├── go.sum                     # Go module checksums
-├── Dockerfile                 # Container configuration
-├── .env.example              # Environment variables template
-├── handlers/                  # HTTP request handlers
-│   ├── health.go             # Health check endpoints
-│   └── hello.go              # API v1 endpoints
-├── health/                    # Health test
-│   └── tester.go             # Runs the checks once a minute, keeps the result
-├── config/                    # Configuration management
-│   ├── config.go             # Config loading and validation
-│   ├── config.dev.json       # Development configuration
-│   ├── config.prod.json      # Production configuration
-│   └── config.test.json      # Test configuration
-├── secrets/                   # Secret management
-│   └── secrets.go            # Secret loading (local files)
-├── middleware/                # HTTP middleware
-│   └── middleware.go         # Logging, CORS, security
-├── start/                     # Deployment scripts
-│   ├── setup-environment.sh  # Complete environment setup
-│   ├── setup-secrets.sh      # Secret management setup
-│   ├── run-local.sh          # Local development runner
-│   └── run-docker.sh         # Docker deployment runner
-├── infra/                     # Infrastructure as Code
-│   └── helm/                 # Kubernetes Helm charts
-└── .github/                   # CI/CD pipelines
-    └── workflows/            # GitHub Actions workflows
-├── config.*.json             # Environment configurations
-├── start/                    # Development scripts
-│   ├── setup-secrets.sh     # Secret setup
-│   ├── run-local.sh         # Local development
-│   └── run-docker.sh        # Docker deployment
-├── infrastructure/           # Helm charts, CI/CD
-└── Dockerfile               # Container definition
+├── main.go                       # Application entry point and router
+├── main_test.go                  # Router, logging and reply header tests
+├── chart_test.go                 # Helm chart tests (checks, sizes, writable /tmp)
+├── go.mod                        # Go module definition
+├── go.sum                        # Go module checksums
+├── Dockerfile                    # Build, unit-test and runtime stages
+├── openapi.yaml                  # Static OpenAPI description (not served)
+├── secrets.example               # Example of the local secret files
+├── config.development.json       # Development settings
+├── config.qualityassurance.json  # Quality assurance settings
+├── config.staging.json           # Staging settings
+├── config.production.json        # Production settings
+├── config/                       # Configuration management
+│   └── config.go                # Config loading (defaults, config file, environment variables)
+├── handlers/                     # HTTP request handlers
+│   ├── health.go                # Health check endpoints
+│   └── hello.go                 # API v1 endpoints
+├── health/                       # Health test
+│   └── tester.go                # Runs the checks once a minute, keeps the result
+├── middleware/                   # HTTP middleware
+│   └── middleware.go            # Request logging, panic recovery, no-store, CORS
+├── observability/                # Logs, traces and metrics (OpenTelemetry)
+├── secrets/                      # Secret management
+│   └── secrets.go               # Secret loading (key-per-file mount)
+├── start/                        # Local scripts
+│   ├── setup-environment.sh     # Complete environment setup
+│   ├── setup-secrets.sh         # Secret management setup
+│   ├── run-local.sh             # Local development runner
+│   └── run-docker.sh            # Docker deployment runner
+├── infrastructure/               # Deployment
+│   ├── Helm/                    # Kubernetes Helm chart and one values file per environment
+│   ├── azure-containers-pipelines.yml  # Azure DevOps pipeline
+│   └── secret-provider-class-*.yaml    # Key Vault mount per environment
+└── .github/                      # CI/CD pipelines
+    └── workflows/               # GitHub Actions workflows
 ```
 
 ## 🔑 Secret Management
@@ -224,7 +221,7 @@ Run `./start/setup-secrets.sh` to create one file per secret under `~/.pellerex/
 ENVIRONMENT=production ./start/run-docker.sh
 
 # Custom configuration
-ENVIRONMENT=test PORT=9000 ./start/run-docker.sh
+ENVIRONMENT=staging PORT=9000 ./start/run-docker.sh
 ```
 
 ### Manual Docker Commands
@@ -265,7 +262,7 @@ The chart's Kubernetes checks act on the test: the pod is taken out of traffic a
 
 ### Endpoints
 
-#### `GET /v1/hello` or `GET /api/v1/hello`
+#### `GET /v1/hello`
 Returns hello message with configuration information.
 
 **Response:**
@@ -278,9 +275,9 @@ Returns hello message with configuration information.
   "score": 110,
   "configuration": {
     "debug": true,
-    "cors_allowed_origins": ["*"],
     "log_level": "debug"
-  }
+  },
+  "dbConnectionStringConfigured": false
 }
 ```
 
@@ -290,35 +287,45 @@ Returns hello message with configuration information.
 
 ## ⚙️ Configuration
 
-### Environment-Specific Configuration Files
-## ⚙️ Configuration
-
 ### Configuration Files
-- `config/config.dev.json` - Development settings
-- `config/config.test.json` - Test environment
-- `config/config.prod.json` - Production optimizations
+- `config.development.json` - Development (your own computer)
+- `config.qualityassurance.json` - Quality assurance
+- `config.staging.json` - Staging
+- `config.production.json` - Production
+
+The files sit at the repository root and are copied into the image. `ENVIRONMENT` picks the file.
 
 ### Environment Variables
-- `ENVIRONMENT` - Environment name (development, test, production)
+- `ENVIRONMENT` - Environment name (development, qualityassurance, staging, production)
 - `PORT` - API port (default: <port-number>)
 - `DEBUG` - Enable debug mode (true/false)
 - `LOG_LEVEL` - Logging level (debug, info, warn, error)
-- `CORS_ALLOWED_ORIGINS` - Allowed CORS origins
+
+### Websites Allowed To Call The API (CORS)
+- `cors_allowed_origins` in each config file lists the websites whose browsers may call the API, for example `["https://app.example.com"]`. Each entry starts with `http://` or `https://`.
+- The list is empty in quality assurance, staging and production, so the API adds no CORS handling and sends no CORS headers. The development file lists localhost addresses.
+- `cors_allowed_methods` and `cors_allowed_headers` beside it set what those websites may send. Credentials (cookies) are never allowed: a caller's token travels in the `Authorization` header.
+- No environment variable sets the list: change it in the config file.
+
+### Caching
+Every reply carries `Cache-Control: no-store`, health, not-found and error replies included, so no browser or proxy keeps a copy.
 
 ## 🚀 Deployment
 
 ### Kubernetes Deployment
-The scaffold includes complete Kubernetes deployment configurations:
+The chart is in `infrastructure/Helm`, with one values file per environment. The CD workflow deploys it to quality assurance, then staging, then production. By hand:
 
 ```bash
-# Deploy to development
-helm install RepoUniqueNormalisedIdentifier ./infra/helm \
-    -f ./infra/helm/values.dev.yaml
+# Deploy to quality assurance
+helm install RepoUniqueNormalisedIdentifier ./infrastructure/Helm \
+    -f ./infrastructure/Helm/values.qualityassurance.yaml
 
 # Deploy to production
-helm install RepoUniqueNormalisedIdentifier ./infra/helm \
-    -f ./infra/helm/values.prod.yaml
+helm install RepoUniqueNormalisedIdentifier ./infrastructure/Helm \
+    -f ./infrastructure/Helm/values.production.yaml
 ```
+
+Each values file declares the app container sizes under `resources`: in production it asks for 200m of processor and 384Mi of memory, with a memory limit of 768Mi; in quality assurance and staging 100m and 128Mi, with a limit of 256Mi. There is no processor limit. The app runs on a read-only disk with two writable folders: `/var/log/app` for the log files and `/tmp`.
 
 ### Container Deployment
 ```bash
@@ -351,9 +358,6 @@ curl http://localhost:<port-number>/health/startup
 
 # Test API endpoint
 curl http://localhost:<port-number>/v1/hello
-
-# Test with backward compatibility
-curl http://localhost:<port-number>/api/v1/hello
 ```
 
 ### Linting and Code Quality
@@ -365,7 +369,6 @@ go fmt ./...
 # Install additional linting tools
 go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
 golangci-lint run
-```
 ```
 
 ## 📊 Logging & Observability
@@ -426,7 +429,7 @@ gateway service.
 
 #### Go Version Compatibility
 ```bash
-# Check Go version (requires 1.23+)
+# Check Go version (requires 1.26+)
 go version
 
 # Upgrade Go on macOS
@@ -538,7 +541,7 @@ curl http://localhost:<port-number>/v1/hello
 | API | `/v1/hello` | Sample API endpoint |
 
 **Environment Configuration:**
-- `ENVIRONMENT`: development, test, production
+- `ENVIRONMENT`: development, qualityassurance, staging, production
 - `PORT`: Server port (default: <port-number>)
 - `LOG_LEVEL`: debug, info, warn, error
 
@@ -554,8 +557,7 @@ With **pellerex**, it only takes less than 2 minutes for your APIs to be up and 
 - Route documentation in a static OpenAPI file (`openapi.yaml`) kept in the repository
 - Codified configuration management across all different environments
 - Secret management backed by secure key-vaults
-- Protected endpoints and integration with Pellerex Identity Service
-- Rate limiting for your APIs
+- Protected endpoints: the Pellerex gateway checks each caller before the call reaches your API (this scaffold has no sign-in check of its own)
 - Immediate access to an API route to start consuming your repository endpoints
 - Fully automated CI/CD pipelines to build and deploy your models and APIs, which will make them available to your clients within a few minutes
 - Access to a database of your choice for your APIs

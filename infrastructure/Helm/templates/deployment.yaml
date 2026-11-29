@@ -43,6 +43,10 @@ spec:
             # Writable log dir for the daily-rolling file sinks under the read-only root FS.
             - name: log-storage
               mountPath: {{ .Values.logging.directory | quote }}
+            # Writable /tmp under the read-only root FS: gin writes an upload over 32 MB to a
+            # temporary file there while it reads the request.
+            - name: app-tmp
+              mountPath: /tmp
             {{- if .Values.secretProviderClass.enabled }}
             {{- range $k, $v := .Values.volumeMounts }}
             - name: {{ $v.name | quote }}
@@ -130,6 +134,8 @@ spec:
         {{- end }}
       volumes:
         - name: log-storage
+          emptyDir: {}
+        - name: app-tmp
           emptyDir: {}
         {{- if .Values.otelCollector.enabled }}
         - name: otel-collector-config

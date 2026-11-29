@@ -3,16 +3,15 @@
   "port": "<port-number>",
   "debug": true,
   "log_level": "info",
-  "cors_allowed_origins": [
-    "*"
-  ],
+  "cors_allowed_origins": [],
   "cors_allowed_methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   "cors_allowed_headers": [
     "Origin",
     "Content-Type",
     "Accept",
     "Authorization",
-    "X-Requested-With"
+    "X-Requested-With",
+    "X-Correlation-Id"
   ],
   "key_vault_name": "<qualityassurance-keyvault-name>",
   "tenant_id": "<tenant-id>",

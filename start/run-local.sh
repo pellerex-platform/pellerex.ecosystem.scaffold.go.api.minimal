@@ -80,6 +80,6 @@ if command -v air &> /dev/null; then
     echo -e "${GREEN}🔄 Using air for hot reload...${NC}"
     air
 else
-    echo -e "${YELLOW}💡 Tip: Install 'air' for hot reload: go install github.com/cosmtrek/air@latest${NC}"
+    echo -e "${YELLOW}💡 Tip: Install 'air' for hot reload: go install github.com/air-verse/air@latest${NC}"
     go run main.go
 fi

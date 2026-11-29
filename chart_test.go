@@ -61,3 +61,77 @@ func TestChartChecksActOnTheHealthTestAtTheTwoSpeeds(t *testing.T) {
 		}
 	}
 }
+
+// appContainerSizes returns the resources block at the top of a values file: the
+// sizes of the app container. The collector sidecar's own block sits indented
+// under otelCollector, so it is not read.
+func appContainerSizes(t *testing.T, values string) string {
+	t.Helper()
+	lines := strings.Split(values, "\n")
+	for index, line := range lines {
+		if line != "resources:" {
+			continue
+		}
+
+		block := []string{line}
+		for _, setting := range lines[index+1:] {
+			if !strings.HasPrefix(setting, " ") {
+				break
+			}
+			block = append(block, setting)
+		}
+
+		return strings.Join(block, "\n")
+	}
+
+	t.Fatal("the values file has no resources block for the app container")
+	return ""
+}
+
+// The app container declares what it asks for, so the cluster places it on a node
+// with room and counts it in its billing slot. Its memory limit is twice the ask,
+// and it has no processor limit, so a busy app is slowed only when its node is busy.
+func TestAppContainer_DeclaresItsSizes_WhenTheChartDeploysIt(t *testing.T) {
+	expected := map[string]string{
+		"production":       "resources:\n  requests:\n    cpu: 200m\n    memory: 384Mi\n  limits:\n    memory: 768Mi",
+		"staging":          "resources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n  limits:\n    memory: 256Mi",
+		"qualityassurance": "resources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n  limits:\n    memory: 256Mi",
+	}
+
+	for environment, sizes := range expected {
+		content, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+
+		if found := appContainerSizes(t, string(content)); found != sizes {
+			t.Errorf("the %s values file declares the app container sizes\n%s\nexpected\n%s", environment, found, sizes)
+		}
+	}
+}
+
+// The app container runs on a read-only disk, and gin writes an upload over 32 MB
+// to a temporary file in /tmp. So the app container mounts its own writable /tmp
+// (the collector sidecar has its own), and the chart declares it whether or not the
+// collector is switched on.
+func TestAppContainer_GetsAWritableTmpFolder_WhenTheChartDeploysIt(t *testing.T) {
+	content, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	chart := string(content)
+
+	appContainer, _, found := strings.Cut(chart, "        - name: otel-collector\n")
+	if !found {
+		t.Fatal("the chart has no collector sidecar to tell the app container from")
+	}
+
+	if !strings.Contains(appContainer, "            - name: app-tmp\n              mountPath: /tmp\n") {
+		t.Error("the app container does not mount the app-tmp volume at /tmp")
+	}
+
+	declaredBeforeTheCollectorSwitch := "      volumes:\n        - name: log-storage\n          emptyDir: {}\n        - name: app-tmp\n          emptyDir: {}\n        {{- if .Values.otelCollector.enabled }}\n"
+	if !strings.Contains(chart, declaredBeforeTheCollectorSwitch) {
+		t.Error("the chart does not declare the app-tmp volume as an emptyDir outside the collector switch")
+	}
+}

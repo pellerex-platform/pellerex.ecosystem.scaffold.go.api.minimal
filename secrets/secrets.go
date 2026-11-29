@@ -112,16 +112,3 @@ func GetSecret(secrets *AppSecrets, key string) string {
 func HasDatabaseSecret(secrets *AppSecrets) bool {
 	return secrets != nil && secrets.DbConnectionString != ""
 }
-
-// GetDatabaseConnectionPreview returns a preview of the database connection string.
-func GetDatabaseConnectionPreview(secrets *AppSecrets) string {
-	if !HasDatabaseSecret(secrets) {
-		return "No database connection configured"
-	}
-
-	dbConn := secrets.DbConnectionString
-	if len(dbConn) > 30 {
-		return dbConn[:30] + "..."
-	}
-	return dbConn
-}

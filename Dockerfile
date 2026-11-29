@@ -1,5 +1,6 @@
-# Build stage
-FROM golang:1.25.11-alpine AS builder
+# Build stage. Go 1.26: the package fixes need it (go.mod says go 1.26.0), and Go 1.25 gets
+# no more security fixes. The image sets GOTOOLCHAIN=local, so it must be at least go.mod's version.
+FROM golang:1.26.11-alpine AS builder
 
 # Set working directory
 WORKDIR /app
