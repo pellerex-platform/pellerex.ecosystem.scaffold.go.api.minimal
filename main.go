@@ -175,7 +175,16 @@ func newRouter(cfg *config.Config, logger *slog.Logger, healthTester *health.Tes
 	})))
 	router.Use(middleware.LoggingMiddleware(logger, cfg))
 	router.Use(middleware.RecoveryMiddleware(logger))
-	router.Use(middleware.CORSMiddleware())
+
+	// Every reply says no-store. The header is set before any route runs, so health,
+	// not-found and error replies carry it too.
+	router.Use(middleware.NoStore())
+
+	// Browsers may call the API only from the websites listed in config.{env}.json. The
+	// list is empty in every deployed environment, and then no CORS handling is added.
+	if len(cfg.CORSAllowedOrigins) > 0 {
+		router.Use(middleware.CORSMiddleware(cfg.CORSAllowedOrigins, cfg.CORSAllowedMethods, cfg.CORSAllowedHeaders))
+	}
 
 	// Health check endpoints (at root level)
 	healthRoutes := router.Group("/health")

@@ -165,30 +165,30 @@ func RecoveryMiddleware(logger *slog.Logger) gin.HandlerFunc {
 	})
 }
 
-// CORSMiddleware creates a CORS middleware with configurable origins
-func CORSMiddleware() gin.HandlerFunc {
-	config := cors.Config{
-		AllowOrigins:     []string{"*"}, // This will be overridden by environment-specific config
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Requested-With", CorrelationIDHeader},
+// CORSMiddleware lets a browser on one of the allowed websites call the API, with
+// the allowed methods and headers (cors_allowed_origins, cors_allowed_methods and
+// cors_allowed_headers in config.{env}.json). Credentials are never allowed: a
+// caller's token travels in the Authorization header, never in a cookie.
+//
+// Register it only when the list has at least one website (newRouter in main.go):
+// gin-contrib/cors panics on an empty list, and with no list the API sends no
+// origin headers at all.
+func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) gin.HandlerFunc {
+	return cors.New(cors.Config{
+		AllowOrigins:     allowedOrigins,
+		AllowMethods:     allowedMethods,
+		AllowHeaders:     allowedHeaders,
 		ExposeHeaders:    []string{"Content-Length"},
-		AllowCredentials: true,
+		AllowCredentials: false,
 		MaxAge:           12 * time.Hour,
-	}
-
-	return cors.New(config)
+	})
 }
 
-// HealthCheckMiddleware ensures health check endpoints respond quickly
-func HealthCheckMiddleware() gin.HandlerFunc {
+// NoStore tells browsers and proxies to keep no copy of any reply, health,
+// error and not-found replies included, so no reply is ever served again from a cache.
+func NoStore() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.URL.Path == "/health/live" ||
-			c.Request.URL.Path == "/health/ready" ||
-			c.Request.URL.Path == "/health/startup" {
-			c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
-			c.Header("Pragma", "no-cache")
-			c.Header("Expires", "0")
-		}
+		c.Header("Cache-Control", "no-store")
 		c.Next()
 	}
 }

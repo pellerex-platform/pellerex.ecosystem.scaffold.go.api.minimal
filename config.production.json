@@ -3,9 +3,7 @@
   "port": "<port-number>",
   "debug": false,
   "log_level": "info",
-  "cors_allowed_origins": [
-    "*"
-  ],
+  "cors_allowed_origins": [],
   "cors_allowed_methods": [
     "GET",
     "POST",
@@ -18,7 +16,8 @@
     "Content-Type",
     "Accept",
     "Authorization",
-    "X-Requested-With"
+    "X-Requested-With",
+    "X-Correlation-Id"
   ],
   "key_vault_name": "<production-keyvault-name>",
   "tenant_id": "<tenant-id>",

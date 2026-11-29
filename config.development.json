@@ -20,7 +20,8 @@
     "Content-Type",
     "Accept",
     "Authorization",
-    "X-Requested-With"
+    "X-Requested-With",
+    "X-Correlation-Id"
   ],
   "logging": {
     "file_enabled": true,

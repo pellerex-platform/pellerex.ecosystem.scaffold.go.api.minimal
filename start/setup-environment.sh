@@ -44,7 +44,7 @@ print_status "Detected OS: $OS"
 
 # Install Go based on OS
 install_go() {
-    print_status "Installing Go 1.23+..."
+    print_status "Installing Go 1.26+..."
 
     case $OS in
         "macOS")
@@ -62,8 +62,8 @@ install_go() {
             # Remove any existing Go installation
             sudo rm -rf /usr/local/go
 
-            # Download and install Go 1.23
-            GO_VERSION="1.23.1"
+            # Download and install Go 1.26
+            GO_VERSION="1.26.11"
             print_status "Downloading Go ${GO_VERSION}..."
             curl -L "https://golang.org/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o go.tar.gz
             sudo tar -C /usr/local -xzf go.tar.gz
@@ -78,7 +78,7 @@ install_go() {
             ;;
         "Windows")
             print_warning "Please install Go manually on Windows:"
-            echo "   1. Download Go 1.23+ from: https://golang.org/dl/"
+            echo "   1. Download Go 1.26+ from: https://golang.org/dl/"
             echo "   2. Run the installer"
             echo "   3. Restart your terminal"
             echo "   4. Run this script again"
@@ -86,7 +86,7 @@ install_go() {
             ;;
         *)
             print_error "Unsupported OS: $OS"
-            echo "   Please install Go 1.23+ manually from: https://golang.org/dl/"
+            echo "   Please install Go 1.26+ manually from: https://golang.org/dl/"
             exit 1
             ;;
     esac
@@ -98,13 +98,13 @@ check_go_version() {
         GO_VERSION=$(go version | cut -d' ' -f3)
         print_success "Go is installed: $GO_VERSION"
 
-        # Check Go version (minimum 1.23)
+        # Check Go version (minimum 1.26)
         GO_MAJOR=$(echo $GO_VERSION | sed 's/go//' | cut -d'.' -f1)
         GO_MINOR=$(echo $GO_VERSION | sed 's/go//' | cut -d'.' -f2)
 
-        if [ "$GO_MAJOR" -lt 1 ] || ([ "$GO_MAJOR" -eq 1 ] && [ "$GO_MINOR" -lt 23 ]); then
-            print_warning "Go version $GO_VERSION is older than required (1.23+)"
-            print_error "This project requires Go 1.23+ due to dependency requirements"
+        if [ "$GO_MAJOR" -lt 1 ] || ([ "$GO_MAJOR" -eq 1 ] && [ "$GO_MINOR" -lt 26 ]); then
+            print_warning "Go version $GO_VERSION is older than required (1.26+)"
+            print_error "This project requires Go 1.26+ due to dependency requirements"
             print_status "Upgrading Go..."
             install_go
         fi
@@ -126,7 +126,7 @@ if command -v go >/dev/null 2>&1; then
     print_status "GOROOT: $(go env GOROOT)"
 else
     print_error "Go installation failed"
-    echo "   Please install Go 1.23+ manually from: https://golang.org/dl/"
+    echo "   Please install Go 1.26+ manually from: https://golang.org/dl/"
     exit 1
 fi
 
@@ -257,7 +257,7 @@ print_success "Go Gin API Scaffold environment setup complete! 🎉"
 echo "=================================================="
 echo ""
 echo "📋 What was installed:"
-echo "   ✅ Go programming language (1.23+)"
+echo "   ✅ Go programming language (1.26+)"
 echo "   ✅ Go module initialized (RepoUniqueNormalisedIdentifier)"
 echo "   ✅ Project dependencies"
 echo "   ✅ Development tools (gopls, air)"

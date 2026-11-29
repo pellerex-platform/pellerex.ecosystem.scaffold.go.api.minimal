@@ -99,7 +99,17 @@ service:
   port: 80
   targetPort: <port-number>
 
-resources: {}
+# The app container asks for 200m of processor and 384Mi of memory, and is restarted if it
+# goes over 768Mi. With the collector sidecar (otelCollector.resources) the pod asks for
+# 250m and 448Mi, within one 500 MB billing slot. No processor limit: a busy app is
+# slowed only when its node is busy.
+resources:
+  requests:
+    cpu: 200m
+    memory: 384Mi
+  limits:
+    memory: 768Mi
+
 autoscaling:
   enabled: false
   minReplicas: 1

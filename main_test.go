@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,9 +18,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
+	otelattribute "go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	otellog "go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -66,12 +67,12 @@ func (r *recordedLogs) count() int {
 }
 
 // attribute returns the value of one attribute of an exported record.
-func attribute(t *testing.T, record sdklog.Record, key string) otellog.Value {
+func attribute(t *testing.T, record sdklog.Record, key string) otelattribute.Value {
 	t.Helper()
-	var value otellog.Value
+	var value otelattribute.Value
 	found := false
-	record.WalkAttributes(func(pair otellog.KeyValue) bool {
-		if pair.Key == key {
+	record.WalkAttributes(func(pair otelattribute.KeyValue) bool {
+		if string(pair.Key) == key {
 			value = pair.Value
 			found = true
 		}
@@ -107,9 +108,9 @@ func newTestRouter(t *testing.T, mode string) (*gin.Engine, *tracetest.InMemoryE
 	t.Cleanup(func() { otel.SetTracerProvider(previousTracerProvider) })
 
 	logs := &recordedLogs{}
-	previousLoggerProvider := global.GetLoggerProvider()
-	global.SetLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logs))))
-	t.Cleanup(func() { global.SetLoggerProvider(previousLoggerProvider) })
+	previousLoggerProvider := otel.GetLoggerProvider()
+	otel.SetLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logs))))
+	t.Cleanup(func() { otel.SetLoggerProvider(previousLoggerProvider) })
 
 	logger, closeLogger := observability.NewLogger(observability.LogConfig{
 		Level:          "debug",
@@ -266,7 +267,7 @@ const (
 // correlation id's attribute name.
 func correlationIDs(record sdklog.Record) []string {
 	var values []string
-	record.WalkAttributes(func(pair otellog.KeyValue) bool {
+	record.WalkAttributes(func(pair otelattribute.KeyValue) bool {
 		if pair.Key == correlationIDAttribute {
 			values = append(values, pair.Value.AsString())
 		}
@@ -418,4 +419,125 @@ func TestAddressNextToAHealthAddressIsStillLogged(t *testing.T) {
 		t.Errorf("expected the request line for /health/readyz, got %q", path)
 	}
 	requestSpan(t, spans)
+}
+
+// Every reply tells browsers and proxies to keep no copy: a health answer, the
+// sample route, an address the API does not have and a request that crashed.
+func TestReply_CarriesNoStore_WhenAnyRouteAnswers(t *testing.T) {
+	cases := []struct {
+		name   string
+		path   string
+		status int
+	}{
+		{name: "a health address", path: "/health/ready", status: http.StatusOK},
+		{name: "the sample route", path: "/v1/hello", status: http.StatusOK},
+		{name: "an address the API does not have", path: "/no-such-address", status: http.StatusNotFound},
+		{name: "a request that crashed", path: "/boom", status: http.StatusInternalServerError},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			captureGinOutput(t)
+			router, _, _ := newTestRouter(t, gin.ReleaseMode)
+			router.GET("/boom", func(*gin.Context) { panic("boom") })
+
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, testCase.path, nil))
+
+			if response.Code != testCase.status {
+				t.Fatalf("expected %s to answer %d, got %d", testCase.path, testCase.status, response.Code)
+			}
+			if cacheControl := response.Header().Get("Cache-Control"); cacheControl != "no-store" {
+				t.Errorf("the reply to %s says Cache-Control %q, expected %q", testCase.path, cacheControl, "no-store")
+			}
+		})
+	}
+}
+
+// Browsers may call the API only from a website in cors_allowed_origins. With no
+// website listed the API starts without CORS handling (which cannot take an empty
+// list) and sends no origin header; with one website listed only that website gets
+// its header, and never with credentials.
+func TestWebsiteHeader_GoesOnlyToAListedWebsite_WhenABrowserCalls(t *testing.T) {
+	cases := []struct {
+		name     string
+		websites []string
+		origin   string
+		expected string
+	}{
+		{name: "no website listed", websites: []string{}, origin: "https://example.com", expected: ""},
+		{name: "the listed website", websites: []string{"https://app.example.com"}, origin: "https://app.example.com", expected: "https://app.example.com"},
+		{name: "a website not listed", websites: []string{"https://app.example.com"}, origin: "https://example.com", expected: ""},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			gin.SetMode(gin.ReleaseMode)
+			t.Cleanup(func() { gin.SetMode(gin.TestMode) })
+
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			cfg := &config.Config{
+				Environment:        "development",
+				Port:               "8080",
+				CORSAllowedOrigins: testCase.websites,
+				CORSAllowedMethods: []string{"GET", "POST"},
+				CORSAllowedHeaders: []string{"Authorization", "Content-Type"},
+			}
+			router := newRouter(cfg, logger, health.NewTester(logger))
+
+			request := httptest.NewRequest(http.MethodGet, "/v1/hello", nil)
+			request.Header.Set("Origin", testCase.origin)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			if allowed := response.Header().Get("Access-Control-Allow-Origin"); allowed != testCase.expected {
+				t.Errorf("a call from %s got Access-Control-Allow-Origin %q, expected %q", testCase.origin, allowed, testCase.expected)
+			}
+			if credentials := response.Header().Get("Access-Control-Allow-Credentials"); credentials != "" {
+				t.Errorf("a call from %s got Access-Control-Allow-Credentials %q, expected none", testCase.origin, credentials)
+			}
+		})
+	}
+}
+
+// A new app lists no website in quality assurance, staging and production, so no
+// browser website may call it until the developer lists one. With no config file
+// at all the list is empty too.
+func TestWebsiteList_IsEmpty_WhenANewAppIsDeployed(t *testing.T) {
+	for _, environment := range []string{"qualityassurance", "staging", "production", "an-environment-with-no-config-file"} {
+		t.Run(environment, func(t *testing.T) {
+			t.Setenv("ENVIRONMENT", environment)
+			t.Setenv("SECRETS_MOUNT_PATH", t.TempDir())
+
+			cfg, err := config.LoadConfig()
+			if err != nil {
+				t.Fatalf("cannot load the %s configuration: %v", environment, err)
+			}
+
+			if len(cfg.CORSAllowedOrigins) != 0 {
+				t.Errorf("the %s configuration lists the websites %v, expected none", environment, cfg.CORSAllowedOrigins)
+			}
+		})
+	}
+}
+
+// The sample route answers anyone, so its reply leaves out the website list: it
+// would tell anyone which websites the app trusts.
+func TestSampleReply_LeavesOutTheWebsiteList_WhenAWebsiteIsListed(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	t.Cleanup(func() { gin.SetMode(gin.TestMode) })
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{Environment: "development", Port: "8080", CORSAllowedOrigins: []string{"https://app.example.com"}}
+	router := newRouter(cfg, logger, health.NewTester(logger))
+
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/hello", nil))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected the sample route to answer 200, got %d", response.Code)
+	}
+	if body := response.Body.String(); strings.Contains(body, "app.example.com") || strings.Contains(body, "cors_allowed_origins") {
+		t.Errorf("the sample reply names the website list:\n%s", body)
+	}
 }

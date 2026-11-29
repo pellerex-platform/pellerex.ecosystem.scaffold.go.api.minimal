@@ -6,10 +6,10 @@
 #   ./run-docker.sh                           # Run in development mode on port <port-number>
 #   ENVIRONMENT=production ./run-docker.sh    # Run in production mode
 #   PORT=3000 ./run-docker.sh                 # Run on custom port
-#   ENVIRONMENT=test PORT=9000 ./run-docker.sh # Custom environment and port
+#   ENVIRONMENT=staging PORT=9000 ./run-docker.sh # Custom environment and port
 #
 # Environment variables:
-#   ENVIRONMENT: development (default), production, test
+#   ENVIRONMENT: development (default), qualityassurance, staging, production
 #   PORT: <port-number> (default)
 
 # Colors for output
