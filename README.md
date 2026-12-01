@@ -208,7 +208,7 @@ Run `./start/setup-secrets.sh` to create one file per secret under `~/.pellerex/
 ### Production
 - Azure Key Vault, mounted into the pod by the Secrets Store CSI driver as tmpfs files at `/mnt/secrets-store` (key-per-file) — the Go equivalent of .NET's `AddKeyPerFile`.
 - tmpfs only: secrets never touch etcd or the process environment.
-- `infrastructure/secret-provider-class-*.yaml` names the vault (tokenised per env) and the secrets the app reads, never their values. EngineeringOps fills in the list of secrets when it makes the app: DbConnectionString when a database is made with the app, an empty list when not. The values themselves never appear in the repo or image.
+- `infrastructure/secret-provider-class-*.yaml` names the vault (tokenised per env) and the secrets the app reads, never their values. EngineeringOps fills in the list of secrets when it makes the app: Environment, a starter secret it puts in every vault, and DbConnectionString when a database is made with the app. An app made without a vault does not mount these files, so it reads no vault secret. The values themselves never appear in the repo or image.
 
 ## 🐳 Docker Deployment
 
