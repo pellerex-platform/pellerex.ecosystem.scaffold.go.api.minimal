@@ -57,7 +57,7 @@ otelCollector:
         - ALL
   resources:
     requests:
-      cpu: 50m
+      cpu: 10m
       memory: 64Mi
     limits:
       cpu: 200m
@@ -96,13 +96,19 @@ service:
   port: 80
   targetPort: <port-number>
 
-# The app container asks for 100m of processor and 128Mi of memory, and is restarted if it
+# The app container asks for 10m of processor and 64Mi of memory, and is restarted if it
 # goes over 256Mi. The collector sidecar declares its own (otelCollector.resources). No
 # processor limit: a busy app is slowed only when its node is busy.
+# In the test and staging areas, which the rate card does not bill (BILL-D4), the app and its
+# collector book less CPU, and the app less memory, than in production (the owner's ask of 1
+# Dec 2026, "in staging, reduce the reservations for everything"): the app's memory is one and
+# a half times the 7Mi a Go app made from this template held in its test area on the staging
+# cluster at 11:45 on 1 Dec 2026, rounded up to 64Mi. One reading on a quiet weekday; the
+# limits are unchanged, and the production file keeps its own sizing.
 resources:
   requests:
-    cpu: 100m
-    memory: 128Mi
+    cpu: 10m
+    memory: 64Mi
   limits:
     memory: 256Mi
 

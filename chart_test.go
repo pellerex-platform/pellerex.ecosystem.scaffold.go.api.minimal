@@ -89,13 +89,15 @@ func appContainerSizes(t *testing.T, values string) string {
 }
 
 // The app container declares what it asks for, so the cluster places it on a node
-// with room and counts it in its billing slot. Its memory limit is twice the ask,
-// and it has no processor limit, so a busy app is slowed only when its node is busy.
+// with room and counts it in its billing slot. In production its memory limit is
+// twice the ask; the test and staging areas, which the rate card does not bill
+// (BILL-D4), ask for less and keep the same limit (the owner's ask of 1 Dec 2026).
+// It has no processor limit, so a busy app is slowed only when its node is busy.
 func TestAppContainer_DeclaresItsSizes_WhenTheChartDeploysIt(t *testing.T) {
 	expected := map[string]string{
 		"production":       "resources:\n  requests:\n    cpu: 200m\n    memory: 384Mi\n  limits:\n    memory: 768Mi",
-		"staging":          "resources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n  limits:\n    memory: 256Mi",
-		"qualityassurance": "resources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n  limits:\n    memory: 256Mi",
+		"staging":          "resources:\n  requests:\n    cpu: 10m\n    memory: 64Mi\n  limits:\n    memory: 256Mi",
+		"qualityassurance": "resources:\n  requests:\n    cpu: 10m\n    memory: 64Mi\n  limits:\n    memory: 256Mi",
 	}
 
 	for environment, sizes := range expected {
