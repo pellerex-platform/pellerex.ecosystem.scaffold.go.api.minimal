@@ -7,7 +7,6 @@ pool:
   vmImage: "ubuntu-24.04"
 
 variables:
-  - group: PipelineVariables
   - name: projectName
     # Matches the .NET reference artifact identity — the release side consumes this name.
     value: "Pellerex.Ecosystem.ManagedApi.RepoUniqueIdentifier"
@@ -86,7 +85,6 @@ steps:
       repository: "$(dockerRepositoryName)"
       command: "build"
       Dockerfile: "**/Dockerfile"
-      arguments: "--build-arg PAT=$(PAT)"
       tags: |
         $(Build.SourceVersion)
         latest
