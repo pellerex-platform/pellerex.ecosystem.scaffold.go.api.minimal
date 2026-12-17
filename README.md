@@ -325,7 +325,7 @@ helm install RepoUniqueNormalisedIdentifier ./infrastructure/Helm \
     -f ./infrastructure/Helm/values.production.yaml
 ```
 
-Each values file declares the app container sizes under `resources`: in production it asks for 200m of processor and 384Mi of memory, with a memory limit of 768Mi; in quality assurance and staging 100m and 128Mi, with a limit of 256Mi. There is no processor limit. The app runs on a read-only disk with two writable folders: `/var/log/app` for the log files and `/tmp`.
+Each values file declares the app container sizes under `resources`: in production it asks for 50m of processor and 384Mi of memory, with a memory limit of 768Mi, and with its collector sidecar's 10m the pod asks for 60m, a sixteenth of a processor core; in quality assurance and staging 10m and 64Mi, with a limit of 256Mi. There is no processor limit. The app runs on a read-only disk with two writable folders: `/var/log/app` for the log files and `/tmp`.
 
 ### Container Deployment
 ```bash

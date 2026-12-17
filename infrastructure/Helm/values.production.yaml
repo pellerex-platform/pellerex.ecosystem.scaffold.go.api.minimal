@@ -60,7 +60,7 @@ otelCollector:
         - ALL
   resources:
     requests:
-      cpu: 50m
+      cpu: 10m
       memory: 64Mi
     limits:
       cpu: 200m
@@ -99,13 +99,14 @@ service:
   port: 80
   targetPort: <port-number>
 
-# The app container asks for 200m of processor and 384Mi of memory, and is restarted if it
-# goes over 768Mi. With the collector sidecar (otelCollector.resources) the pod asks for
-# 250m and 448Mi, within one 500 MB billing slot. No processor limit: a busy app is
-# slowed only when its node is busy.
+# The app container asks for 50m of processor and 384Mi of memory, and is restarted if it
+# goes over 768Mi. With the collector sidecar (otelCollector.resources, 10m and 64Mi) the pod
+# asks for 60m, a sixteenth of a processor core (the owner's A of 17 Dec 2026; the quarter core
+# on the rate card is a burst, not a reservation), and 448Mi, within one 500 MB billing slot.
+# No processor limit: a busy app is slowed only when its node is busy.
 resources:
   requests:
-    cpu: 200m
+    cpu: 50m
     memory: 384Mi
   limits:
     memory: 768Mi

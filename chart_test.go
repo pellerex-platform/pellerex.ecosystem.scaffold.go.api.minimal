@@ -95,7 +95,7 @@ func appContainerSizes(t *testing.T, values string) string {
 // It has no processor limit, so a busy app is slowed only when its node is busy.
 func TestAppContainer_DeclaresItsSizes_WhenTheChartDeploysIt(t *testing.T) {
 	expected := map[string]string{
-		"production":       "resources:\n  requests:\n    cpu: 200m\n    memory: 384Mi\n  limits:\n    memory: 768Mi",
+		"production":       "resources:\n  requests:\n    cpu: 50m\n    memory: 384Mi\n  limits:\n    memory: 768Mi",
 		"staging":          "resources:\n  requests:\n    cpu: 10m\n    memory: 64Mi\n  limits:\n    memory: 256Mi",
 		"qualityassurance": "resources:\n  requests:\n    cpu: 10m\n    memory: 64Mi\n  limits:\n    memory: 256Mi",
 	}
@@ -108,6 +108,61 @@ func TestAppContainer_DeclaresItsSizes_WhenTheChartDeploysIt(t *testing.T) {
 
 		if found := appContainerSizes(t, string(content)); found != sizes {
 			t.Errorf("the %s values file declares the app container sizes\n%s\nexpected\n%s", environment, found, sizes)
+		}
+	}
+}
+
+// collectorSizes returns the resources block of the collector sidecar: the one
+// indented under otelCollector in a values file.
+func collectorSizes(t *testing.T, values string) string {
+	t.Helper()
+	lines := strings.Split(values, "\n")
+	inCollector := false
+	for index, line := range lines {
+		if line == "otelCollector:" {
+			inCollector = true
+			continue
+		}
+		if !inCollector {
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, " ") {
+			break
+		}
+		if line != "  resources:" {
+			continue
+		}
+
+		block := []string{line}
+		for _, setting := range lines[index+1:] {
+			if !strings.HasPrefix(setting, "    ") {
+				break
+			}
+			block = append(block, setting)
+		}
+
+		return strings.Join(block, "\n")
+	}
+
+	t.Fatal("the values file has no resources block for the collector sidecar")
+	return ""
+}
+
+// The collector sidecar declares its own sizes, which the cluster adds to the app
+// container's: in production the app's 50m and the collector's 10m make the pod's
+// 60m, a sixteenth of a processor core (the owner's A of 17 Dec 2026). The collector
+// keeps its processor limit of 200m in every environment.
+func TestCollectorSidecar_DeclaresItsSizes_WhenTheChartDeploysIt(t *testing.T) {
+	sizes := "  resources:\n    requests:\n      cpu: 10m\n      memory: 64Mi\n    limits:\n      cpu: 200m\n      memory: 128Mi"
+
+	for _, environment := range []string{"production", "staging", "qualityassurance"} {
+		content, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+
+		if found := collectorSizes(t, string(content)); found != sizes {
+			t.Errorf("the %s values file declares the collector sizes\n%s\nexpected\n%s", environment, found, sizes)
 		}
 	}
 }
