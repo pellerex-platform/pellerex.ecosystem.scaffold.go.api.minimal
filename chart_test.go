@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -190,5 +191,67 @@ func TestAppContainer_GetsAWritableTmpFolder_WhenTheChartDeploysIt(t *testing.T)
 	declaredBeforeTheCollectorSwitch := "      volumes:\n        - name: log-storage\n          emptyDir: {}\n        - name: app-tmp\n          emptyDir: {}\n        {{- if .Values.otelCollector.enabled }}\n"
 	if !strings.Contains(chart, declaredBeforeTheCollectorSwitch) {
 		t.Error("the chart does not declare the app-tmp volume as an emptyDir outside the collector switch")
+	}
+}
+
+// autoscalingSettings returns the settings under autoscaling in a values file.
+func autoscalingSettings(t *testing.T, values string) map[string]string {
+	t.Helper()
+	_, block, found := strings.Cut(values, "\nautoscaling:\n")
+	if !found {
+		t.Fatal("the values file has no autoscaling block")
+	}
+
+	settings := map[string]string{}
+	for _, line := range strings.Split(block, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		settings[key] = strings.TrimSpace(value)
+	}
+	return settings
+}
+
+// The autoscaler is off until the app's owner switches it on, since every copy in
+// production counts on the app's bill. Its fewest copies are the copies the app runs
+// with it off, so switching it on never takes a copy away.
+func TestAutoscaler_IsOffAndNeverBelowTheCopiesTheAppRuns_InEveryEnvironment(t *testing.T) {
+	copies := map[string]string{"production": "2", "staging": "1", "qualityassurance": "1"}
+
+	for environment, fewest := range copies {
+		content, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+		values := string(content)
+
+		if !strings.HasPrefix(values, "replicaCount: "+fewest+"\n") {
+			t.Errorf("the %s values file does not run %s copies", environment, fewest)
+		}
+
+		expected := map[string]string{"enabled": "false", "minReplicas": fewest, "maxReplicas": "4", "targetCPUAverageValue": "150m"}
+		if found := autoscalingSettings(t, values); !maps.Equal(found, expected) {
+			t.Errorf("the %s values file has the autoscaling settings %v, expected %v", environment, found, expected)
+		}
+	}
+}
+
+// The autoscaler's template reads every autoscaling setting in the values files, so
+// none of them is ignored.
+func TestAutoscaler_ActsOnEverySettingTheValuesFilesGiveIt(t *testing.T) {
+	autoscaler, err := os.ReadFile("infrastructure/Helm/templates/hpa.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the autoscaler's template: %v", err)
+	}
+	values, err := os.ReadFile("infrastructure/Helm/values.production.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the production values file: %v", err)
+	}
+
+	for setting := range autoscalingSettings(t, string(values)) {
+		if !strings.Contains(string(autoscaler), ".Values.autoscaling."+setting+" }}") {
+			t.Errorf("the autoscaler's template does not read autoscaling.%s", setting)
+		}
 	}
 }
