@@ -325,7 +325,7 @@ helm install RepoUniqueNormalisedIdentifier ./infrastructure/Helm \
     -f ./infrastructure/Helm/values.production.yaml
 ```
 
-Each values file declares the app container sizes under `resources`: in production it asks for 50m of processor and 384Mi of memory, with a memory limit of 768Mi, and with its collector sidecar's 10m the pod asks for 60m, a sixteenth of a processor core; in quality assurance and staging 10m and 64Mi, with a limit of 256Mi. There is no processor limit. The app runs on a read-only disk with two writable folders: `/var/log/app` for the log files and `/tmp`.
+Each values file declares the app container sizes under `resources`: in production it asks for 50m of processor and 384Mi of memory, with a memory limit of 768Mi, and with its collector sidecar's 10m the pod asks for 60m, a sixteenth of a processor core; in quality assurance and staging 10m and 64Mi, with a limit of 256Mi. There is no processor limit. The app runs on a read-only disk with two writable folders: `/var/log/app` for the log files and `/tmp`. The pod carries no Kubernetes service account token (`automountServiceAccountToken: false`): the app and its collector never call the Kubernetes API, and the vault is read with the node's own identity.
 
 ### Container Deployment
 ```bash
@@ -411,7 +411,9 @@ under the request's trace id. It is registered after `LoggingMiddleware` (see `n
 Go has no in-process App Insights SDK, so telemetry flows **app → OTLP → OpenTelemetry Collector →
 Azure Monitor**. The Helm chart runs the Collector as a **sidecar** (`otelCollector.enabled: true`)
 configured with the `azuremonitor` exporter and the per-env connection string; the app sends OTLP to
-it via `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`. To use a shared cluster gateway instead of
+it via `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`. An app made without the monitoring step
+has a placeholder in place of the connection string, so its collector gets the `nop` exporter instead:
+the sidecar stays up and keeps none of what the app sends. To use a shared cluster gateway instead of
 a per-pod sidecar, set `otelCollector.enabled: false` and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the
 gateway service.
 

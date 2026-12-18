@@ -1,4 +1,14 @@
 {{- if .Values.otelCollector.enabled }}
+{{- /*
+The collector sends to Azure Monitor only when the app has a monitoring connection, one that names
+its InstrumentationKey. An app made without the monitoring step gets a placeholder in its place,
+which the azuremonitor exporter refuses, so the collector would stop at every start. Such an app's
+collector gets the nop exporter instead: it takes what the app sends and keeps none of it.
+*/}}
+{{- $exporter := "nop" }}
+{{- if contains "InstrumentationKey=" .Values.otelCollector.connectionString }}
+{{- $exporter = "azuremonitor" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,8 +17,9 @@ metadata:
     {{- include "RepoUniqueNormalisedIdentifier.labels" . | nindent 4 }}
 data:
   # OpenTelemetry Collector config: receive OTLP from the app and forward
-  # traces, metrics AND logs to Azure Application Insights (GO-D7). The
-  # connection string is injected as an env var on the sidecar container.
+  # traces, metrics AND logs to Azure Application Insights (GO-D7) when the
+  # app has a monitoring connection. The connection string is injected as an
+  # env var on the sidecar container.
   config.yaml: |
     receivers:
       otlp:
@@ -20,8 +31,12 @@ data:
     processors:
       batch: {}
     exporters:
+      {{- if eq $exporter "azuremonitor" }}
       azuremonitor:
         connection_string: "${env:APPLICATIONINSIGHTS_CONNECTION_STRING}"
+      {{- else }}
+      nop: {}
+      {{- end }}
     service:
       telemetry:
         logs:
@@ -30,13 +45,13 @@ data:
         traces:
           receivers: [otlp]
           processors: [batch]
-          exporters: [azuremonitor]
+          exporters: [{{ $exporter }}]
         metrics:
           receivers: [otlp]
           processors: [batch]
-          exporters: [azuremonitor]
+          exporters: [{{ $exporter }}]
         logs:
           receivers: [otlp]
           processors: [batch]
-          exporters: [azuremonitor]
+          exporters: [{{ $exporter }}]
 {{- end }}
