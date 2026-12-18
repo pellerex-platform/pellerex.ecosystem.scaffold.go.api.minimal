@@ -96,7 +96,7 @@ The API will be available at:
 - **CORS support** - browsers may call the API only from the websites listed in the config file (none in quality assurance, staging and production)
 - **No caching** - every reply says `Cache-Control: no-store`
 - **Structured JSON logging** - Production-grade logging
-- **Graceful shutdown** - Clean application termination
+- **Graceful shutdown** - a pod that leaves waits 15 seconds before the app is told to stop (the chart's `preStop` sleep), so the front door stops sending to it first; the app then has 30 seconds to finish the calls it holds, and the pod 120 seconds in all (`terminationGracePeriodSeconds`)
 - **Security hardening** - Best practice security measures
 - **Docker optimization** - Multi-stage builds, non-root user
 
@@ -410,12 +410,14 @@ under the request's trace id. It is registered after `LoggingMiddleware` (see `n
 ### App Insights delivery (GO-D7)
 Go has no in-process App Insights SDK, so telemetry flows **app → OTLP → OpenTelemetry Collector →
 Azure Monitor**. The Helm chart runs the Collector as a **sidecar** (`otelCollector.enabled: true`)
-configured with the `azuremonitor` exporter and the per-env connection string; the app sends OTLP to
+configured with the `azure_monitor` exporter and the per-env connection string; the app sends OTLP to
 it via `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`. An app made without the monitoring step
 has a placeholder in place of the connection string, so its collector gets the `nop` exporter instead:
-the sidecar stays up and keeps none of what the app sends. To use a shared cluster gateway instead of
-a per-pod sidecar, set `otelCollector.enabled: false` and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the
-gateway service.
+the sidecar stays up and keeps none of what the app sends. The sidecar is one the cluster manages (an
+init container with `restartPolicy: Always`), so when a pod stops the collector is told to stop only
+after the app has stopped, and the records the app sends as it stops still reach Azure Monitor. To
+use a shared cluster gateway instead of a per-pod sidecar, set `otelCollector.enabled: false` and
+point `OTEL_EXPORTER_OTLP_ENDPOINT` at the gateway service.
 
 ### Logging settings
 | Setting | config.{env}.json | Env var | Default |

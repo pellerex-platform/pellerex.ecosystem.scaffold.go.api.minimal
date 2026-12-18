@@ -51,6 +51,47 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # The most a pod may take to leave, all in: the 15 second wait (preStop below), then the
+      # time the app takes to finish the calls it holds, and spare. When the time is up,
+      # Kubernetes stops the pod outright. The same as the platform charts (plan step 1274), for
+      # every app made from a template (the owner's A of 19 Dec 2026).
+      terminationGracePeriodSeconds: 120
+      {{- if .Values.otelCollector.enabled }}
+      # OpenTelemetry Collector sidecar: the App Insights delivery leg (Go has no
+      # in-process App Insights SDK, so OTLP to the collector, then Azure Monitor, GO-D7).
+      # It runs as a sidecar the cluster manages (an init container that keeps running,
+      # restartPolicy Always): it starts before the app, and when the pod stops it is told
+      # to stop only once the app has stopped. So the app's last send, made as it stops,
+      # still reaches the collector, which then sends it on before it stops itself. An
+      # ordinary container beside the app would be told to stop at the same moment, and
+      # would be gone before the app's last send.
+      initContainers:
+        - name: otel-collector
+          image: {{ .Values.otelCollector.image | quote }}
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          securityContext:
+            {{- toYaml .Values.otelCollector.securityContext | nindent 12 }}
+          args: ["--config=/etc/otelcol/config.yaml"]
+          env:
+            - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+              value: {{ .Values.otelCollector.connectionString | quote }}
+          ports:
+            - name: otlp-http
+              containerPort: 4318
+              protocol: TCP
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+          volumeMounts:
+            - name: otel-collector-config
+              mountPath: /etc/otelcol
+              readOnly: true
+            - name: otel-collector-tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.otelCollector.resources | nindent 12 }}
+      {{- end }}
       containers:
         - name: {{ .Chart.Name }}
           securityContext:
@@ -71,10 +112,17 @@ spec:
             {{- end }}
             {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # A 15 second wait before the app is told to stop, so the front door stops sending to
+          # the pod first and the calls it holds finish, their records with them, before the app
+          # stops. Kubernetes runs the wait itself, so the image needs nothing for it.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           env:
             {{- if .Values.otelCollector.enabled }}
             # Ship OTLP (traces/metrics/logs) to the in-pod collector sidecar,
-            # which forwards to Azure Monitor via the azuremonitor exporter when
+            # which forwards to Azure Monitor via the azure_monitor exporter when
             # the app has a monitoring connection (otel-collector-configmap.yaml).
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://localhost:4318"
@@ -122,34 +170,6 @@ spec:
             failureThreshold: 5
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-        {{- if .Values.otelCollector.enabled }}
-        # OpenTelemetry Collector sidecar — the App Insights delivery leg (Go has no
-        # in-process App Insights SDK, so OTLP → collector → Azure Monitor, GO-D7).
-        - name: otel-collector
-          image: {{ .Values.otelCollector.image | quote }}
-          imagePullPolicy: IfNotPresent
-          securityContext:
-            {{- toYaml .Values.otelCollector.securityContext | nindent 12 }}
-          args: ["--config=/etc/otelcol/config.yaml"]
-          env:
-            - name: APPLICATIONINSIGHTS_CONNECTION_STRING
-              value: {{ .Values.otelCollector.connectionString | quote }}
-          ports:
-            - name: otlp-http
-              containerPort: 4318
-              protocol: TCP
-            - name: otlp-grpc
-              containerPort: 4317
-              protocol: TCP
-          volumeMounts:
-            - name: otel-collector-config
-              mountPath: /etc/otelcol
-              readOnly: true
-            - name: otel-collector-tmp
-              mountPath: /tmp
-          resources:
-            {{- toYaml .Values.otelCollector.resources | nindent 12 }}
-        {{- end }}
       volumes:
         - name: log-storage
           emptyDir: {}
