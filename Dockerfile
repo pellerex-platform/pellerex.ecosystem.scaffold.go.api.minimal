@@ -1,6 +1,8 @@
 # Build stage. Go 1.26: the package fixes need it (go.mod says go 1.26.0), and Go 1.25 gets
 # no more security fixes. The image sets GOTOOLCHAIN=local, so it must be at least go.mod's version.
-FROM golang:1.26.11-alpine AS builder
+# It runs on the build machine's own chip ($BUILDPLATFORM), never under emulation: Go's own
+# compiler builds the binary for the chip of each half the image carries.
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS builder
 
 # Set working directory
 WORKDIR /app
@@ -18,8 +20,9 @@ RUN go mod download
 COPY . .
 
 # Build the application (static binary; -trimpath + stripped for a small,
-# reproducible artifact — GO-D15)
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o main .
+# reproducible artifact: GO-D15), for the chip of the half being built (TARGETARCH, amd64 or arm64)
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o main .
 
 # Unit test stage: the unit tests with coverage, on the build stage's source and toolchain.
 # The build runs it by building the unit-test-results target before the image. The default
