@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"text/template"
 )
 
 // probeSettings reads one Kubernetes check of the chart's app container: every
@@ -252,6 +253,97 @@ func TestAutoscaler_ActsOnEverySettingTheValuesFilesGiveIt(t *testing.T) {
 	for setting := range autoscalingSettings(t, string(values)) {
 		if !strings.Contains(string(autoscaler), ".Values.autoscaling."+setting+" }}") {
 			t.Errorf("the autoscaler's template does not read autoscaling.%s", setting)
+		}
+	}
+}
+
+// The pod carries no Kubernetes token: the app and its collector never call the
+// Kubernetes API, and the vault is read with the node's own identity
+// (useVMManagedIdentity in the secret-provider-class files). The setting sits in the
+// pod's spec, before its containers, and nothing in the chart turns it back on.
+func TestPod_CarriesNoKubernetesToken_WhenTheChartDeploysIt(t *testing.T) {
+	content, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	chart := string(content)
+
+	setting := "\n      automountServiceAccountToken: false\n"
+	podSpec := strings.Index(chart, "\n    spec:\n")
+	at := strings.Index(chart, setting)
+	containers := strings.Index(chart, "\n      containers:\n")
+	if at < 0 || podSpec < 0 || containers < 0 || at < podSpec || at > containers {
+		t.Error("the pod's spec does not say automountServiceAccountToken: false before its containers")
+	}
+	if found := strings.Count(chart, "automountServiceAccountToken:"); found != 1 {
+		t.Errorf("the chart sets automountServiceAccountToken %d times, expected once", found)
+	}
+}
+
+// renderCollectorConfig renders the collector's ConfigMap template for one connection
+// setting, as the Helm template command does, and returns its config.yaml. Helm's
+// include and nindent only fill the ConfigMap's name and labels, so they give nothing
+// here, and contains takes Helm's order: the text to find, then the text to look in.
+func renderCollectorConfig(t *testing.T, connectionString string) string {
+	t.Helper()
+	content, err := os.ReadFile("infrastructure/Helm/templates/otel-collector-configmap.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the collector's ConfigMap template: %v", err)
+	}
+
+	helmFunctions := template.FuncMap{
+		"include":  func(string, any) string { return "" },
+		"nindent":  func(int, string) string { return "" },
+		"contains": func(text string, within string) bool { return strings.Contains(within, text) },
+	}
+	configMap, err := template.New("otel-collector-configmap").Funcs(helmFunctions).Parse(string(content))
+	if err != nil {
+		t.Fatalf("the collector's ConfigMap template does not parse: %v", err)
+	}
+
+	values := map[string]any{"Values": map[string]any{"otelCollector": map[string]any{"enabled": true, "connectionString": connectionString}}}
+	var rendered strings.Builder
+	if err := configMap.Execute(&rendered, values); err != nil {
+		t.Fatalf("cannot render the collector's ConfigMap: %v", err)
+	}
+
+	_, config, found := strings.Cut(rendered.String(), "  config.yaml: |\n")
+	if !found {
+		t.Fatalf("the collector's ConfigMap has no config.yaml:\n%s", rendered.String())
+	}
+	return config
+}
+
+// An app made with the monitoring step gets its connection string, and its collector
+// sends the app's traces, metrics and logs to Azure Monitor with it.
+func TestCollector_SendsTracesMetricsAndLogsToAzureMonitor_WhenTheAppHasAMonitoringConnection(t *testing.T) {
+	config := renderCollectorConfig(t, "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://australiaeast-1.in.applicationinsights.azure.com/;LiveEndpoint=https://australiaeast.livediagnostics.monitor.azure.com/")
+
+	exporter := "    exporters:\n      azuremonitor:\n        connection_string: \"${env:APPLICATIONINSIGHTS_CONNECTION_STRING}\"\n    service:\n"
+	if !strings.Contains(config, exporter) {
+		t.Errorf("the collector has no azuremonitor exporter reading the connection string, its config is\n%s", config)
+	}
+	if found := strings.Count(config, "exporters: [azuremonitor]\n"); found != 3 {
+		t.Errorf("%d of the 3 pipelines send to Azure Monitor, its config is\n%s", found, config)
+	}
+}
+
+// An app made without the monitoring step gets a placeholder from EngineeringOps in
+// place of the connection string, which the azuremonitor exporter refuses, so the
+// collector would stop at every start. Its collector gets the nop exporter instead:
+// it starts, takes what the app sends and keeps none of it.
+func TestCollector_StartsAndKeepsNothing_WhenTheAppIsMadeWithoutMonitoring(t *testing.T) {
+	for _, environment := range []string{"production", "staging", "qualityassurance"} {
+		config := renderCollectorConfig(t, "<"+environment+"-connection-string-placeholder>")
+
+		if strings.Contains(config, "azuremonitor") {
+			t.Errorf("in %s the collector still names the azuremonitor exporter, its config is\n%s", environment, config)
+		}
+		if !strings.Contains(config, "    exporters:\n      nop: {}\n    service:\n") {
+			t.Errorf("in %s the collector has no nop exporter, its config is\n%s", environment, config)
+		}
+		if found := strings.Count(config, "exporters: [nop]\n"); found != 3 {
+			t.Errorf("in %s %d of the 3 pipelines go to the nop exporter, its config is\n%s", environment, found, config)
 		}
 	}
 }
