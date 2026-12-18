@@ -44,8 +44,10 @@ logging:
 # enabled=false and point OTEL_EXPORTER_OTLP_ENDPOINT (env) at the gateway service.
 otelCollector:
   enabled: true
-  # Tag verified against Docker Hub 2026-07-15 (0.115.0 no longer exists there).
-  image: "otel/opentelemetry-collector-contrib:0.156.0"
+  # 0.167.0 (released 10 Dec 2026) is the first release whose Azure Monitor exporter sends what
+  # it still holds when the collector stops (upstream fix 53592). An earlier release loses it or
+  # crashes, and the app's last records never reach the monitor when a pod stops.
+  image: "otel/opentelemetry-collector-contrib:0.167.0"
   connectionString: "<azure-app-insights-connection-string-in-qualityassurance>"
   securityContext:
     allowPrivilegeEscalation: false

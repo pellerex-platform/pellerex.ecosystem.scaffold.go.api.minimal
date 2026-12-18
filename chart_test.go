@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"strings"
@@ -180,10 +181,7 @@ func TestAppContainer_GetsAWritableTmpFolder_WhenTheChartDeploysIt(t *testing.T)
 	}
 	chart := string(content)
 
-	appContainer, _, found := strings.Cut(chart, "        - name: otel-collector\n")
-	if !found {
-		t.Fatal("the chart has no collector sidecar to tell the app container from")
-	}
+	appContainer := podSpecList(t, chart, "containers")
 
 	if !strings.Contains(appContainer, "            - name: app-tmp\n              mountPath: /tmp\n") {
 		t.Error("the app container does not mount the app-tmp volume at /tmp")
@@ -192,6 +190,89 @@ func TestAppContainer_GetsAWritableTmpFolder_WhenTheChartDeploysIt(t *testing.T)
 	declaredBeforeTheCollectorSwitch := "      volumes:\n        - name: log-storage\n          emptyDir: {}\n        - name: app-tmp\n          emptyDir: {}\n        {{- if .Values.otelCollector.enabled }}\n"
 	if !strings.Contains(chart, declaredBeforeTheCollectorSwitch) {
 		t.Error("the chart does not declare the app-tmp volume as an emptyDir outside the collector switch")
+	}
+}
+
+// podSpecList returns one list of the pod's spec in the chart ("containers" or
+// "initContainers"): its own line and every line under it, up to the next setting
+// of the pod's spec. A Helm line or a comment at the pod's spec level does not end it.
+func podSpecList(t *testing.T, chart string, list string) string {
+	t.Helper()
+	_, rest, found := strings.Cut(chart, "\n      "+list+":\n")
+	if !found {
+		t.Fatalf("the pod's spec has no %s", list)
+	}
+
+	block := []string{"      " + list + ":"}
+	for _, line := range strings.Split(rest, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		atSpecLevel := len(line)-len(trimmed) <= 6
+		if atSpecLevel && trimmed != "" && !strings.HasPrefix(trimmed, "{{") && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		block = append(block, line)
+	}
+	return strings.Join(block, "\n") + "\n"
+}
+
+// When a pod stops, the app sends its last records to the collector as it stops.
+// The collector is a sidecar the cluster manages (an init container that keeps
+// running, restartPolicy Always), so the cluster tells it to stop only once the app
+// has stopped, and those records still reach the monitor. A second container beside
+// the app would be told to stop at the same moment, and they would be lost.
+func TestCollector_StopsAfterTheApp_WhenAPodStops(t *testing.T) {
+	content, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	chart := string(content)
+
+	sidecars := podSpecList(t, chart, "initContainers")
+	if !strings.HasPrefix(sidecars, "      initContainers:\n        - name: otel-collector\n") {
+		t.Errorf("the collector is not the first of the pod's init containers:\n%s", sidecars)
+	}
+	if !strings.Contains(sidecars, "\n          restartPolicy: Always\n") {
+		t.Errorf("the collector does not keep running beside the app (restartPolicy Always):\n%s", sidecars)
+	}
+	if found := strings.Count(chart, "restartPolicy:"); found != 1 {
+		t.Errorf("the chart sets restartPolicy %d times, expected once, on the collector", found)
+	}
+
+	if strings.Contains(podSpecList(t, chart, "containers"), "- name: otel-collector\n") {
+		t.Error("the collector still runs as a second container beside the app")
+	}
+
+	switchedOn := "      {{- if .Values.otelCollector.enabled }}\n"
+	if !strings.Contains(chart, switchedOn) || strings.Index(chart, switchedOn) > strings.Index(chart, "\n      initContainers:\n") {
+		t.Error("the collector's init container is not inside the otelCollector.enabled switch")
+	}
+}
+
+// A leaving pod waits 15 seconds before the app is told to stop, so the front door
+// stops sending to it first and the calls it holds finish, their records with them.
+// The pod then has up to 120 seconds in all before Kubernetes stops it outright, as
+// in the platform charts (the owner's A of 19 Dec 2026). The collector needs no wait
+// of its own: the cluster tells it to stop only once the app has stopped.
+func TestPod_WaitsBeforeTheAppIsToldToStop_WithThePlatformChartsStopTime(t *testing.T) {
+	content, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	chart := string(content)
+
+	if found := strings.Count(chart, "terminationGracePeriodSeconds:"); found != 1 {
+		t.Errorf("the chart sets terminationGracePeriodSeconds %d times, expected once", found)
+	}
+	if !strings.Contains(chart, "\n      terminationGracePeriodSeconds: 120\n") {
+		t.Error("the pod's spec does not give the pod 120 seconds in all to leave")
+	}
+
+	wait := "          lifecycle:\n            preStop:\n              sleep:\n                seconds: 15\n"
+	if !strings.Contains(podSpecList(t, chart, "containers"), wait) {
+		t.Error("the app container does not wait 15 seconds before it is told to stop")
+	}
+	if strings.Contains(podSpecList(t, chart, "initContainers"), "preStop:") {
+		t.Error("the collector waits before it stops, where the cluster already stops it after the app")
 	}
 }
 
@@ -319,31 +400,62 @@ func renderCollectorConfig(t *testing.T, connectionString string) string {
 func TestCollector_SendsTracesMetricsAndLogsToAzureMonitor_WhenTheAppHasAMonitoringConnection(t *testing.T) {
 	config := renderCollectorConfig(t, "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://australiaeast-1.in.applicationinsights.azure.com/;LiveEndpoint=https://australiaeast.livediagnostics.monitor.azure.com/")
 
-	exporter := "    exporters:\n      azuremonitor:\n        connection_string: \"${env:APPLICATIONINSIGHTS_CONNECTION_STRING}\"\n    service:\n"
+	exporter := "    exporters:\n      azure_monitor:\n        connection_string: \"${env:APPLICATIONINSIGHTS_CONNECTION_STRING}\"\n    service:\n"
 	if !strings.Contains(config, exporter) {
-		t.Errorf("the collector has no azuremonitor exporter reading the connection string, its config is\n%s", config)
+		t.Errorf("the collector has no azure_monitor exporter reading the connection string, its config is\n%s", config)
 	}
-	if found := strings.Count(config, "exporters: [azuremonitor]\n"); found != 3 {
+	if found := strings.Count(config, "exporters: [azure_monitor]\n"); found != 3 {
 		t.Errorf("%d of the 3 pipelines send to Azure Monitor, its config is\n%s", found, config)
+	}
+	// The exporter batches what it sends itself, so a batch processor in front of it would
+	// batch everything twice.
+	if strings.Contains(config, "processors") {
+		t.Errorf("the collector still has a processor in front of the exporter, its config is\n%s", config)
 	}
 }
 
 // An app made without the monitoring step gets a placeholder from EngineeringOps in
-// place of the connection string, which the azuremonitor exporter refuses, so the
+// place of the connection string, which the azure_monitor exporter refuses, so the
 // collector would stop at every start. Its collector gets the nop exporter instead:
 // it starts, takes what the app sends and keeps none of it.
 func TestCollector_StartsAndKeepsNothing_WhenTheAppIsMadeWithoutMonitoring(t *testing.T) {
 	for _, environment := range []string{"production", "staging", "qualityassurance"} {
 		config := renderCollectorConfig(t, "<"+environment+"-connection-string-placeholder>")
 
-		if strings.Contains(config, "azuremonitor") {
-			t.Errorf("in %s the collector still names the azuremonitor exporter, its config is\n%s", environment, config)
+		if strings.Contains(config, "azure_monitor") || strings.Contains(config, "azuremonitor") {
+			t.Errorf("in %s the collector still names the Azure Monitor exporter, its config is\n%s", environment, config)
 		}
 		if !strings.Contains(config, "    exporters:\n      nop: {}\n    service:\n") {
 			t.Errorf("in %s the collector has no nop exporter, its config is\n%s", environment, config)
 		}
 		if found := strings.Count(config, "exporters: [nop]\n"); found != 3 {
 			t.Errorf("in %s %d of the 3 pipelines go to the nop exporter, its config is\n%s", environment, found, config)
+		}
+	}
+}
+
+// The collector of every environment is 0.167.0 or later, the first release whose Azure
+// Monitor exporter sends what it still holds when the collector stops (upstream fix
+// 53592). An earlier release loses the app's last records, or crashes, as it stops,
+// even when it stops after the app.
+func TestCollector_IsAReleaseThatSendsWhatItHoldsWhenItStops_InEveryEnvironment(t *testing.T) {
+	for _, environment := range []string{"production", "staging", "qualityassurance"} {
+		content, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+
+		_, rest, found := strings.Cut(string(content), "  image: \"otel/opentelemetry-collector-contrib:")
+		if !found {
+			t.Fatalf("the %s values file names no collector image", environment)
+		}
+		version, _, _ := strings.Cut(rest, "\"")
+		var major, minor, patch int
+		if _, err := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch); err != nil {
+			t.Fatalf("the %s collector image has the version %q, not major.minor.patch", environment, version)
+		}
+		if major == 0 && minor < 167 {
+			t.Errorf("the %s collector is %s, expected 0.167.0 or later", environment, version)
 		}
 	}
 }
