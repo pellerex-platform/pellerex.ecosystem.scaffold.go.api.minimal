@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"RepoUniqueNormalisedIdentifier/config"
+	"RepoUniqueNormalisedIdentifier/databasecheck"
 	"RepoUniqueNormalisedIdentifier/health"
 	"RepoUniqueNormalisedIdentifier/observability"
 
@@ -126,7 +128,7 @@ func newTestRouter(t *testing.T, mode string) (*gin.Engine, *tracetest.InMemoryE
 	healthTester.Test(context.Background())
 
 	cfg := &config.Config{Environment: "development", Port: "8080", LogLevel: "debug"}
-	return newRouter(cfg, logger, healthTester), spans, logs
+	return newRouter(cfg, logger, healthTester, databasecheck.New("", logger)), spans, logs
 }
 
 // requestSpan returns the one span a single request produces.
@@ -421,6 +423,56 @@ func TestAddressNextToAHealthAddressIsStillLogged(t *testing.T) {
 	requestSpan(t, spans)
 }
 
+// Only Pellerex's move job asks the database check, rarely, so its call keeps its
+// request line and its span, unlike the three health addresses.
+func TestDatabaseCheckCallKeepsItsRequestLineAndSpan(t *testing.T) {
+	router, spans, logs := newTestRouter(t, gin.ReleaseMode)
+
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/health/database", nil))
+
+	requestRecord := logs.find(t, "HTTP request")
+	if path := attribute(t, requestRecord, "RequestPath").AsString(); path != "/health/database" {
+		t.Errorf("expected the request line for /health/database, got %q", path)
+	}
+	requestSpan(t, spans)
+}
+
+// A database that is down answers only at the database address: startup, live and
+// ready answer as before, so Kubernetes neither restarts the app's copies nor takes
+// them out of traffic. The database answer names nothing of the database.
+func TestHealthAddressesAnswerAsBeforeWhileTheDatabaseIsDown(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	t.Cleanup(func() { gin.SetMode(gin.TestMode) })
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("cannot find a free local port: %v", err)
+	}
+	host, port, _ := net.SplitHostPort(listener.Addr().String())
+	listener.Close()
+	connectionString := "Server=tcp:" + host + "," + port + ";Initial Catalog=tezt-orders;User ID=tezt-user;Password=tezt-password;Encrypt=True;Connection Timeout=30;"
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	healthTester := health.NewTester(logger)
+	healthTester.Test(context.Background())
+	cfg := &config.Config{Environment: "development", Port: "8080"}
+	router := newRouter(cfg, logger, healthTester, databasecheck.New(connectionString, logger))
+
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health/database", nil))
+	if response.Code != http.StatusServiceUnavailable || response.Body.String() != `{"database":"not-reached"}` {
+		t.Fatalf(`expected 503 {"database":"not-reached"}, got %d %s`, response.Code, response.Body.String())
+	}
+
+	for _, path := range []string{"/health/startup", "/health/live", "/health/ready"} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.String() != "Healthy" {
+			t.Errorf("%s answered %d %q while the database is down, expected 200 Healthy", path, response.Code, response.Body.String())
+		}
+	}
+}
+
 // Every reply tells browsers and proxies to keep no copy: a health answer, the
 // sample route, an address the API does not have and a request that crashed.
 func TestReply_CarriesNoStore_WhenAnyRouteAnswers(t *testing.T) {
@@ -483,7 +535,7 @@ func TestWebsiteHeader_GoesOnlyToAListedWebsite_WhenABrowserCalls(t *testing.T) 
 				CORSAllowedMethods: []string{"GET", "POST"},
 				CORSAllowedHeaders: []string{"Authorization", "Content-Type"},
 			}
-			router := newRouter(cfg, logger, health.NewTester(logger))
+			router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger))
 
 			request := httptest.NewRequest(http.MethodGet, "/v1/hello", nil)
 			request.Header.Set("Origin", testCase.origin)
@@ -529,7 +581,7 @@ func TestSampleReply_LeavesOutTheWebsiteList_WhenAWebsiteIsListed(t *testing.T) 
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{Environment: "development", Port: "8080", CORSAllowedOrigins: []string{"https://app.example.com"}}
-	router := newRouter(cfg, logger, health.NewTester(logger))
+	router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger))
 
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/hello", nil))

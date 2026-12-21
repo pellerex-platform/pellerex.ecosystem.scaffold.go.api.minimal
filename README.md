@@ -1,7 +1,7 @@
 # Marketplace Product ID API Scaffold: Minimal Cloud-native Go Gin API
 *Enterprise-grade minimal API scaffold*
 
-A minimal, stateless Go + Gin REST API scaffold with comprehensive secret management, Docker support, and CI/CD integration. Perfect for building lightweight, cloud-native APIs without database dependencies.
+A minimal, stateless Go + Gin REST API scaffold with comprehensive secret management, Docker support, and CI/CD integration. Perfect for building lightweight, cloud-native APIs that need no database.
 
 *This scaffold provides enterprise-grade features while leveraging Go best practices and the high-performance Gin HTTP web framework.*
 
@@ -82,7 +82,7 @@ The API will be available at:
 ## 📋 Features
 
 ### ✅ Minimal & Stateless
-- **No database dependencies** - Pure stateless API
+- **No database needed** - Pure stateless API; with one, the database check says whether it is reached
 - **Secret management** - Secure configuration handling
 - **Fast startup** - No database initialization delays
 - **Hot reload** - Development server with automatic reloading (using `air`)
@@ -166,7 +166,10 @@ go-gin.api.scaffold.minimal/
 ├── config.production.json        # Production settings
 ├── config/                       # Configuration management
 │   └── config.go                # Config loading (defaults, config file, environment variables)
+├── databasecheck/                # Database check
+│   └── check.go                 # Whether the app reaches its database, asked before a move
 ├── handlers/                     # HTTP request handlers
+│   ├── database.go              # Database check endpoint
 │   ├── health.go                # Health check endpoints
 │   └── hello.go                 # API v1 endpoints
 ├── health/                       # Health test
@@ -200,10 +203,10 @@ Run `./start/setup-secrets.sh` to create one file per secret under `~/.pellerex/
 ~/.pellerex/secrets/RepoUniqueNormalisedIdentifier/
 ├── APISecretKey         # your-secret-key-here
 ├── Environment          # development
-└── DbConnectionString   # Server=localhost;Database=...;Trusted_Connection=true;
+└── DbConnectionString   # Server=localhost;Database=...;User Id=sa;Password=...;TrustServerCertificate=True;
 ```
 
-> **Note:** `DbConnectionString` is included to demonstrate secret management, even though this minimal scaffold doesn't use a database.
+> **Note:** the scaffold reads `DbConnectionString` only for the database check (see Health Checks). An app made without a database has no such secret, and the check answers that it has none.
 
 ### Production
 - Azure Key Vault, mounted into the pod by the Secrets Store CSI driver as tmpfs files at `/mnt/secrets-store` (key-per-file) — the Go equivalent of .NET's `AddKeyPerFile`.
@@ -257,6 +260,18 @@ healthTester := health.NewTester(logger, health.Check{Name: "database", Test: da
 ```
 
 The chart's Kubernetes checks act on the test: the pod is taken out of traffic after two failed checks in a row (about two minutes) and restarted after five (about 5 minutes).
+
+### Database check
+
+Before Pellerex moves the app's compute to its other cloud, its move job asks the app's copy there whether it reaches its database, at `GET /health/database`. The answer is one word, in JSON:
+
+- `{"database": "reached"}` (200): the database answered `SELECT 1` within 5 seconds
+- `{"database": "not-reached"}` (503): the query failed, or the database did not answer within 5 seconds
+- `{"database": "none"}` (200): the app has no `DbConnectionString`, so it has no database
+
+The check reads without saving anything, opens its own connection for each ask and closes it once answered, and holds one connection at most. It works with SQL Server, the database Pellerex makes for an app, and reads `DbConnectionString` in the form Pellerex writes it. The answer never names the server, the database or what went wrong: a failed check writes one warning line saying why, for example `Database check: the database did not answer within 5 seconds`, and never writes the connection string or its password.
+
+The check is not part of the health test, and Kubernetes never calls it: a database that is down never restarts the app's copies or takes them out of traffic. Unlike the three health addresses, a call to it keeps its request line and trace span. The app checks no caller here: who may ask it is decided at Pellerex's front door.
 
 ## 📚 API Documentation
 
@@ -542,6 +557,7 @@ curl http://localhost:<port-number>/v1/hello
 | Health Check | `/health/startup` | Application initialization |
 | Health Check | `/health/live` | Liveness probe |
 | Health Check | `/health/ready` | Readiness probe |
+| Database Check | `/health/database` | Whether the app reaches its database, asked by Pellerex before a move |
 | API | `/v1/hello` | Sample API endpoint |
 
 **Environment Configuration:**

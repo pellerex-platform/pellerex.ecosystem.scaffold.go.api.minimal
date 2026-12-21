@@ -59,6 +59,24 @@ paths:
             text/plain:
               schema:
                 $ref: "#/components/schemas/HealthAnswer"
+  /health/database:
+    get:
+      summary: Database check
+      description: Whether the app reaches the database its connection string names, with one read-only query given 5 seconds. Asked by Pellerex's move job before it moves the app's compute; not a Kubernetes probe.
+      tags: [Health]
+      responses:
+        "200":
+          description: The database answered in time (reached), or the app has no connection string (none).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCheckAnswer"
+        "503":
+          description: The query failed or the database did not answer in time (not-reached). The reason is in the log only.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCheckAnswer"
   /v1/hello:
     get:
       summary: Sample endpoint proving config + secret wiring
@@ -75,6 +93,13 @@ components:
     HealthAnswer:
       type: string
       enum: [Healthy, Unhealthy]
+    DatabaseCheckAnswer:
+      type: object
+      required: [database]
+      properties:
+        database:
+          type: string
+          enum: [reached, not-reached, none]
     HelloResponse:
       type: object
       properties:
