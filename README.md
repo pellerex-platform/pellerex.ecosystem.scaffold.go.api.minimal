@@ -434,6 +434,21 @@ after the app has stopped, and the records the app sends as it stops still reach
 use a shared cluster gateway instead of a per-pod sidecar, set `otelCollector.enabled: false` and
 point `OTEL_EXPORTER_OTLP_ENDPOINT` at the gateway service.
 
+### The shard's node collector (MC-D4)
+On a shard that names its node collector (`nodeCollectorEndpoint` in the values files: empty in every
+values file here, `http://otel-collector.monitoring:4317` on AWS), the chart gives the app
+`OTEL_EXPORTER_OTLP_ENDPOINT` with that address and `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, and the app
+sends its traces, and only its traces, there over OTLP gRPC (`observability/nodecollector.go`): the
+server span of each request, a client span for each call made with `http.DefaultClient`, and one for
+the database check's query. A client the app builds itself shows its calls once its transport is
+wrapped with `otelhttp.NewTransport`. No span holds query text: each address is cut at the question
+mark. The database check's span names SQL Server, the server, its port and the database, which the
+dependency map draws the app's edge to its database from, and never the user, the password or the
+driver's text: a failed query's span gives the failure's code alone. Every trace is kept. Log lines stay on stdout and in the files,
+and nothing goes to the collector beside the app. A collector that does not answer never slows a
+request: spans wait in a queue the requests never wait on. With the address empty, nothing changes:
+the app sends to the collector beside it, as above.
+
 ### Logging settings
 | Setting | config.{env}.json | Env var | Default |
 |---|---|---|---|

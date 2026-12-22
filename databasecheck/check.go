@@ -24,6 +24,10 @@ import (
 
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Reach is what one check found, in the word the database address answers with.
@@ -45,6 +49,11 @@ const (
 	checkTimeLimit = 5 * time.Second
 	// checkQuery reads without saving anything.
 	checkQuery = "SELECT 1"
+	// checkOperation names the query's client span, and is its operation: the query
+	// names no table, so the operation alone (the database conventions of OpenTelemetry).
+	checkOperation = "SELECT"
+	// tracerName is the name the check's client spans are recorded under: this package.
+	tracerName = "RepoUniqueNormalisedIdentifier/databasecheck"
 	// notReachedLine is the line a failed check writes, with why it failed.
 	notReachedLine = "Database check: the database was not reached (%s)"
 	// serverNameNotFound is the code a check gives when the server's name is not
@@ -54,6 +63,9 @@ const (
 	// failureWithNoCode is the reason a check gives when the driver's failure holds
 	// no code the check knows.
 	failureWithNoCode = "a failure with no code"
+	// queryTimedOut is why a query's span failed when the check's time was up first:
+	// the word OpenTelemetry's conventions give a timeout.
+	queryTimedOut = "timeout"
 )
 
 // systemErrorCodes are the codes the system gives beneath the driver's failure on
@@ -98,20 +110,32 @@ type Check struct {
 	// connection is the check's own way to the database. It is nil when the check
 	// cannot use the connection string.
 	connection *sql.DB
+	// tracer records each query as a client span: the node collector's on a shard that
+	// names one, and one that records nothing otherwise.
+	tracer trace.Tracer
+	// databaseAttributes say which database the query's span went to: SQL Server, its
+	// server, port and database. Never the user or the password.
+	databaseAttributes []attribute.KeyValue
 }
 
 // New returns the check for the database the connection string names: the app's
 // DbConnectionString secret, in the form EngineeringOps writes it
 // (Server=tcp:{host},1433;Initial Catalog={database};User ID=...), which the SQL
-// Server driver reads as it stands. Nothing connects until the first ask.
-func New(connectionString string, logger *slog.Logger) *Check {
-	return newCheck(connectionString, logger, checkTimeLimit)
+// Server driver reads as it stands. Nothing connects until the first ask. Each
+// query is a client span recorded with tracerProvider (Telemetry.OutgoingCalls).
+func New(connectionString string, logger *slog.Logger, tracerProvider trace.TracerProvider) *Check {
+	return newCheck(connectionString, logger, tracerProvider, checkTimeLimit)
 }
 
 // newCheck returns the check with the time limit given: New's 5 seconds, or a
 // shorter one in this package's tests.
-func newCheck(connectionString string, logger *slog.Logger, timeLimit time.Duration) *Check {
-	check := &Check{logger: logger, timeLimit: timeLimit, hasDatabase: connectionString != ""}
+func newCheck(connectionString string, logger *slog.Logger, tracerProvider trace.TracerProvider, timeLimit time.Duration) *Check {
+	check := &Check{
+		logger:      logger,
+		timeLimit:   timeLimit,
+		hasDatabase: connectionString != "",
+		tracer:      tracerProvider.Tracer(tracerName),
+	}
 	if !check.hasDatabase {
 		return check
 	}
@@ -125,7 +149,24 @@ func newCheck(connectionString string, logger *slog.Logger, timeLimit time.Durat
 	}
 
 	check.connection = openConnection(mssql.NewConnectorConfig(settings))
+	check.databaseAttributes = describeDatabase(settings)
 	return check
+}
+
+// describeDatabase says which database the settings name, in the attributes the
+// dependency map reads from a client span: SQL Server, the server and its port, and
+// the database. A string that names no port (a named instance) gives no port.
+func describeDatabase(settings msdsn.Config) []attribute.KeyValue {
+	attributes := []attribute.KeyValue{
+		semconv.DBSystemNameMicrosoftSQLServer,
+		semconv.ServerAddress(settings.Host),
+		semconv.DBNamespace(settings.Database),
+		semconv.DBOperationName(checkOperation),
+	}
+	if settings.Port != 0 {
+		attributes = append(attributes, semconv.ServerPort(int(settings.Port)))
+	}
+	return attributes
 }
 
 // readSettings reads the connection string into the settings of the check's own
@@ -224,8 +265,26 @@ func failureReason(err error) string {
 	return failureWithNoCode
 }
 
-// query sends the check's one query and reads its one row.
+// query sends the check's one query and reads its one row, as one client span of
+// the call that asked. The span ends when the driver answers, even after the check
+// gave up on it. A failed query's span gives why in the failure's code alone
+// (failureReason), as its log line does: never the driver's text.
 func (check *Check) query(ctx context.Context) error {
+	ctx, span := check.tracer.Start(ctx, checkOperation,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(check.databaseAttributes...),
+	)
+	defer span.End()
+
 	var answer int
-	return check.connection.QueryRowContext(ctx, checkQuery).Scan(&answer)
+	err := check.connection.QueryRowContext(ctx, checkQuery).Scan(&answer)
+	if err != nil {
+		reason := failureReason(err)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = queryTimedOut
+		}
+		span.SetAttributes(semconv.ErrorTypeKey.String(reason))
+		span.SetStatus(codes.Error, reason)
+	}
+	return err
 }

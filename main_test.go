@@ -26,6 +26,7 @@ import (
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // recordedLogs keeps every record the OpenTelemetry logs pipeline exports, so a
@@ -128,7 +129,7 @@ func newTestRouter(t *testing.T, mode string) (*gin.Engine, *tracetest.InMemoryE
 	healthTester.Test(context.Background())
 
 	cfg := &config.Config{Environment: "development", Port: "8080", LogLevel: "debug"}
-	return newRouter(cfg, logger, healthTester, databasecheck.New("", logger)), spans, logs
+	return newRouter(cfg, logger, healthTester, databasecheck.New("", logger, tracenoop.NewTracerProvider())), spans, logs
 }
 
 // requestSpan returns the one span a single request produces.
@@ -456,7 +457,7 @@ func TestHealthAddressesAnswerAsBeforeWhileTheDatabaseIsDown(t *testing.T) {
 	healthTester := health.NewTester(logger)
 	healthTester.Test(context.Background())
 	cfg := &config.Config{Environment: "development", Port: "8080"}
-	router := newRouter(cfg, logger, healthTester, databasecheck.New(connectionString, logger))
+	router := newRouter(cfg, logger, healthTester, databasecheck.New(connectionString, logger, tracenoop.NewTracerProvider()))
 
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health/database", nil))
@@ -535,7 +536,7 @@ func TestWebsiteHeader_GoesOnlyToAListedWebsite_WhenABrowserCalls(t *testing.T) 
 				CORSAllowedMethods: []string{"GET", "POST"},
 				CORSAllowedHeaders: []string{"Authorization", "Content-Type"},
 			}
-			router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger))
+			router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger, tracenoop.NewTracerProvider()))
 
 			request := httptest.NewRequest(http.MethodGet, "/v1/hello", nil)
 			request.Header.Set("Origin", testCase.origin)
@@ -581,7 +582,7 @@ func TestSampleReply_LeavesOutTheWebsiteList_WhenAWebsiteIsListed(t *testing.T) 
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{Environment: "development", Port: "8080", CORSAllowedOrigins: []string{"https://app.example.com"}}
-	router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger))
+	router := newRouter(cfg, logger, health.NewTester(logger), databasecheck.New("", logger, tracenoop.NewTracerProvider()))
 
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/hello", nil))

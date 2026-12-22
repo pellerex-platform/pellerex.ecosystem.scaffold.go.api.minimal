@@ -65,11 +65,12 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
-	// Initialise OpenTelemetry → Azure Monitor (traces + metrics + logs, GO-D7/G6).
+	// Initialise OpenTelemetry → Azure Monitor (traces + metrics + logs, GO-D7/G6),
+	// or, on a shard that names its node collector, traces alone to that collector.
 	// Auto-disabled when no connection string / OTLP endpoint is configured (e.g.
-	// local development). otelEnabled controls whether the logger also ships to
-	// App Insights.
-	otelShutdown, otelEnabled, err := observability.Init(ctx, observability.Config{
+	// local development). telemetry.LogsExported controls whether the logger also
+	// ships to App Insights. On an error, telemetry sends nothing.
+	telemetry, err := observability.Init(ctx, observability.Config{
 		ServiceName:              serviceName,
 		ServiceVersion:           serviceVersion,
 		Environment:              cfg.Environment,
@@ -78,8 +79,6 @@ func main() {
 	})
 	if err != nil {
 		slog.Error("Failed to initialise telemetry; continuing without it", "error", err)
-		otelShutdown = func(context.Context) error { return nil }
-		otelEnabled = false
 	}
 
 	// Final config-driven logger fanned out across all sinks: console (stdout) +
@@ -90,7 +89,7 @@ func main() {
 		ServiceName:    serviceName,
 		ServiceVersion: serviceVersion,
 		Environment:    cfg.Environment,
-		OTelEnabled:    otelEnabled,
+		OTelEnabled:    telemetry.LogsExported,
 		FileEnabled:    cfg.Logging.FileEnabled,
 		FileDirectory:  cfg.Logging.FileDirectory,
 		RetentionDays:  cfg.Logging.RetentionDays,
@@ -110,8 +109,9 @@ func main() {
 
 	// The database check, which Pellerex's move job asks before it moves the app's compute
 	// to its other cloud. It is not part of the health test: a database that is down never
-	// restarts the app's copies or takes them out of traffic.
-	databaseCheck := databasecheck.New(cfg.Secrets.DbConnectionString, logger)
+	// restarts the app's copies or takes them out of traffic. On a shard that names its node
+	// collector, its query is a client span of the call that asked.
+	databaseCheck := databasecheck.New(cfg.Secrets.DbConnectionString, logger, telemetry.OutgoingCalls)
 
 	// Initialize Gin router
 	router := newRouter(cfg, logger, healthTester, databaseCheck)
@@ -158,7 +158,7 @@ func main() {
 	}
 
 	// Flush and stop telemetry
-	if err := otelShutdown(shutdownCtx); err != nil {
+	if err := telemetry.Shutdown(shutdownCtx); err != nil {
 		logger.Error("Telemetry shutdown error", "error", err)
 	}
 }

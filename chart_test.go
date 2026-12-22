@@ -459,3 +459,70 @@ func TestCollector_IsAReleaseThatSendsWhatItHoldsWhenItStops_InEveryEnvironment(
 		}
 	}
 }
+
+// renderAppSettings renders the app container's OpenTelemetry settings from the chart,
+// the lines between its env: and the values files' own env list, as the Helm template
+// command does, for one node collector address and collector switch.
+func renderAppSettings(t *testing.T, nodeCollectorEndpoint string, collectorBesideTheApp bool) string {
+	t.Helper()
+	content, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	_, rest, found := strings.Cut(podSpecList(t, string(content), "containers"), "\n          env:\n")
+	if !found {
+		t.Fatal("the app container has no env")
+	}
+	settings, _, found := strings.Cut(rest, "            {{- range $k, $v := .Values.env }}")
+	if !found {
+		t.Fatal("the app container's env does not end with the values files' env list")
+	}
+
+	helmFunctions := template.FuncMap{"quote": func(value string) string { return fmt.Sprintf("%q", value) }}
+	parsed, err := template.New("app-settings").Funcs(helmFunctions).Parse(settings)
+	if err != nil {
+		t.Fatalf("the app container's OpenTelemetry settings do not parse: %v", err)
+	}
+	values := map[string]any{"Values": map[string]any{
+		"nodeCollectorEndpoint": nodeCollectorEndpoint,
+		"otelCollector":         map[string]any{"enabled": collectorBesideTheApp},
+	}}
+	var rendered strings.Builder
+	if err := parsed.Execute(&rendered, values); err != nil {
+		t.Fatalf("cannot render the app container's OpenTelemetry settings: %v", err)
+	}
+	return rendered.String()
+}
+
+// The app sends its traces to the shard's node collector, over gRPC, only on a shard
+// that names one. Every values file leaves the address empty, so every pod keeps
+// sending to the collector beside it, exactly as before; the AWS values name it.
+func TestAppSendsToTheNodeCollectorOverGRPC_OnlyWhenTheShardNamesOne(t *testing.T) {
+	for _, environment := range []string{"production", "staging", "qualityassurance"} {
+		content, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+		if found := strings.Count(string(content), "\nnodeCollectorEndpoint: \"\"\n"); found != 1 {
+			t.Errorf("the %s values file leaves nodeCollectorEndpoint empty %d times, expected once", environment, found)
+		}
+	}
+
+	toTheNodeCollector := "            - name: OTEL_EXPORTER_OTLP_ENDPOINT\n              value: \"http://otel-collector.monitoring:4317\"\n" +
+		"            - name: OTEL_EXPORTER_OTLP_PROTOCOL\n              value: \"grpc\"\n"
+	toTheCollectorBesideTheApp := "            - name: OTEL_EXPORTER_OTLP_ENDPOINT\n              value: \"http://localhost:4318\"\n"
+
+	named := renderAppSettings(t, "http://otel-collector.monitoring:4317", true)
+	if !strings.Contains(named, toTheNodeCollector) || strings.Contains(named, "localhost:4318") {
+		t.Errorf("with the node collector named, the app is not pointed at it over gRPC alone:\n%s", named)
+	}
+
+	notNamed := renderAppSettings(t, "", true)
+	if !strings.Contains(notNamed, toTheCollectorBesideTheApp) || strings.Contains(notNamed, "OTEL_EXPORTER_OTLP_PROTOCOL") {
+		t.Errorf("with no node collector named, the app is not pointed at the collector beside it as before:\n%s", notNamed)
+	}
+
+	if neither := renderAppSettings(t, "", false); strings.Contains(neither, "OTEL_EXPORTER_OTLP") {
+		t.Errorf("with no node collector named and the collector beside the app off, the app is still given an address:\n%s", neither)
+	}
+}
