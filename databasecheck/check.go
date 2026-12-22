@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"syscall"
 	"time"
 
 	"RepoUniqueNormalisedIdentifier/health"
@@ -43,7 +45,33 @@ const (
 	checkTimeLimit = 5 * time.Second
 	// checkQuery reads without saving anything.
 	checkQuery = "SELECT 1"
+	// notReachedLine is the line a failed check writes, with why it failed.
+	notReachedLine = "Database check: the database was not reached (%s)"
+	// serverNameNotFound is the code a check gives when the server's name is not
+	// found: Go's lookup failure has no code of its own, so the check gives it the
+	// usual one for a name that is not found.
+	serverNameNotFound = "ENOTFOUND"
+	// failureWithNoCode is the reason a check gives when the driver's failure holds
+	// no code the check knows.
+	failureWithNoCode = "a failure with no code"
 )
+
+// systemErrorCodes are the codes the system gives beneath the driver's failure on
+// the way to the server, by name. Go's syscall package names none of them. They
+// are Linux's, where the app runs, and macOS's; Windows gives its own (WSA) codes,
+// which the check gives as a failure with no code.
+var systemErrorCodes = map[syscall.Errno]string{
+	syscall.ECONNREFUSED:  "ECONNREFUSED",
+	syscall.ECONNRESET:    "ECONNRESET",
+	syscall.ECONNABORTED:  "ECONNABORTED",
+	syscall.ETIMEDOUT:     "ETIMEDOUT",
+	syscall.EHOSTUNREACH:  "EHOSTUNREACH",
+	syscall.ENETUNREACH:   "ENETUNREACH",
+	syscall.EHOSTDOWN:     "EHOSTDOWN",
+	syscall.ENETDOWN:      "ENETDOWN",
+	syscall.EPIPE:         "EPIPE",
+	syscall.EADDRNOTAVAIL: "EADDRNOTAVAIL",
+}
 
 var (
 	// errConnectionStringUnreadable is the reason a check gives when the driver
@@ -136,7 +164,8 @@ func openConnection(connector driver.Connector) *sql.DB {
 }
 
 // Test asks the database for one row within the time limit. A failed check writes
-// one warning line saying why (failureReason); only that line says why, since the
+// one warning line saying why, in codes alone for the driver's failures
+// (failureReason); only that line says why, since the
 // reach it returns is one word. A check that passed writes nothing: the call's
 // request line says it.
 //
@@ -145,6 +174,10 @@ func openConnection(connector driver.Connector) *sql.DB {
 func (check *Check) Test(ctx context.Context) Reach {
 	if !check.hasDatabase {
 		return NoDatabase
+	}
+	if check.connectionStringProblem != nil {
+		check.logger.WarnContext(ctx, fmt.Sprintf(notReachedLine, check.connectionStringProblem))
+		return NotReached
 	}
 
 	// The ask's own deadline tells a check whose time was up from one that failed.
@@ -160,30 +193,39 @@ func (check *Check) Test(ctx context.Context) Reach {
 		return NotReached
 	}
 
-	check.logger.WarnContext(ctx, fmt.Sprintf("Database check: the database was not reached (%s)", failureReason(err)))
+	check.logger.WarnContext(ctx, fmt.Sprintf(notReachedLine, failureReason(err)))
 	return NotReached
 }
 
-// failureReason says why a check failed without a name the database sent. SQL
-// Server's own messages can name the user (a refused sign-in, 18456), the server
-// or the caller's address (a refused firewall, 40615), so its errors are given by
-// number only, as SQL error 18456. A failure on the way to the server (refused, no
-// answer, a name not found) keeps the driver's text, which names no user or
-// password.
+// failureReason says why the driver failed in codes alone, never in its text: the
+// driver's text names the server's address or its name, and SQL Server's own
+// messages can name the user (a refused sign-in, 18456) or the caller's address (a
+// refused firewall, 40615). SQL Server's errors are given by number (SQL error
+// 18456); a failure on the way to the server by the system's code beneath it
+// (ECONNREFUSED), or ENOTFOUND when the server's name is not found; and any other
+// failure as one with no code.
 func failureReason(err error) string {
 	var sqlServerError mssql.Error
 	if errors.As(err, &sqlServerError) {
 		return fmt.Sprintf("SQL error %d", sqlServerError.Number)
 	}
-	return err.Error()
+
+	var lookupFailure *net.DNSError
+	if errors.As(err, &lookupFailure) && lookupFailure.IsNotFound {
+		return serverNameNotFound
+	}
+
+	var systemError syscall.Errno
+	if errors.As(err, &systemError) {
+		if code, named := systemErrorCodes[systemError]; named {
+			return code
+		}
+	}
+	return failureWithNoCode
 }
 
 // query sends the check's one query and reads its one row.
 func (check *Check) query(ctx context.Context) error {
-	if check.connectionStringProblem != nil {
-		return check.connectionStringProblem
-	}
-
 	var answer int
 	return check.connection.QueryRowContext(ctx, checkQuery).Scan(&answer)
 }

@@ -6,12 +6,14 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"regexp"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -134,19 +136,20 @@ func (server *silentServer) connectionsTaken() int {
 
 // standInDatabase stands in for SQL Server: it answers every query with one row
 // holding 1, and keeps the queries it was sent and how many connections are open.
-// Given a sign-in refusal, it refuses every sign-in with it instead.
+// Given a connect failure, it fails every connection with it instead, as the
+// driver does when it cannot reach the server or sign in.
 type standInDatabase struct {
 	mu              sync.Mutex
 	queries         []string
 	openConnections int
-	signInRefusal   error
+	connectFailure  error
 }
 
 func (database *standInDatabase) Connect(context.Context) (driver.Conn, error) {
 	database.mu.Lock()
 	defer database.mu.Unlock()
-	if database.signInRefusal != nil {
-		return nil, database.signInRefusal
+	if database.connectFailure != nil {
+		return nil, database.connectFailure
 	}
 	database.openConnections++
 	return &standInConnection{database: database}, nil
@@ -263,7 +266,9 @@ func TestTheCheckHoldsOneConnectionAtMostAndClosesItOnceItHasAnswered(t *testing
 	}
 }
 
-func TestADatabaseThatRefusesTheConnectionIsNotReached(t *testing.T) {
+// The driver's text for a refused connection names the server's address, so the
+// line gives only the system's code beneath it.
+func TestADatabaseThatRefusesTheConnectionIsNotReachedAndItsLineGivesOnlyTheSystemsCode(t *testing.T) {
 	connectionString := connectionStringFor(refusingAddress(t))
 	logger, written := newTestLogger()
 
@@ -273,10 +278,71 @@ func TestADatabaseThatRefusesTheConnectionIsNotReached(t *testing.T) {
 
 	// The driver read the connection string and was refused at the address it names
 	line := onlyLine(t, written)
-	if line.Level != "WARN" || !regexp.MustCompile(`^Database check: the database was not reached \(.*refused.*\)$`).MatchString(line.Message) {
-		t.Errorf("expected a WARN line saying the connection was refused, got %s %q", line.Level, line.Message)
+	if line.Level != "WARN" || line.Message != "Database check: the database was not reached (ECONNREFUSED)" {
+		t.Errorf("expected a WARN line giving only the code of the refused connection, got %s %q", line.Level, line.Message)
 	}
 	expectNoSecretWritten(t, written, connectionString)
+}
+
+// serverName and serverAddress are the server the driver's stand-in failures name.
+const (
+	serverName    = "tezt-server.database.windows.net"
+	serverAddress = "10.0.0.4"
+)
+
+// networkFailure returns cause as Go's network library gives it for a call to
+// the server: its text names the server's address. The driver gives a failed
+// read (a server that hangs up as it signs in) this way.
+func networkFailure(operation, systemCall string, cause syscall.Errno) *net.OpError {
+	return &net.OpError{
+		Op:   operation,
+		Net:  "tcp",
+		Addr: &net.TCPAddr{IP: net.ParseIP(serverAddress), Port: 1433},
+		Err:  os.NewSyscallError(systemCall, cause),
+	}
+}
+
+// dialFailure returns cause as the driver gives a connection it could not open:
+// its text names the server's name and address.
+func dialFailure(cause syscall.Errno) error {
+	return fmt.Errorf("unable to open tcp connection with host '%s:1433': %w", serverName, networkFailure("dial", "connect", cause))
+}
+
+// The driver's text names the server's name or address, so each failure on the
+// way to the server is written as its code alone, and a failure with no code the
+// check knows says so rather than quoting it.
+func TestAFailureOnTheWayToTheServerIsWrittenAsItsCodeAloneAndNeverNamesTheServer(t *testing.T) {
+	failures := []struct {
+		name    string
+		failure error
+		reason  string
+	}{
+		{"a server that hangs up", networkFailure("read", "read", syscall.ECONNRESET), "ECONNRESET"},
+		{"a server with no route to it", dialFailure(syscall.EHOSTUNREACH), "EHOSTUNREACH"},
+		{"a server that does not answer the connection", dialFailure(syscall.ETIMEDOUT), "ETIMEDOUT"},
+		{"a server name that is not found", &net.DNSError{Err: "no such host", Name: serverName, IsNotFound: true}, "ENOTFOUND"},
+		{"a system code the check does not name", dialFailure(syscall.EACCES), "a failure with no code"},
+		{"a certificate that does not match the server", fmt.Errorf("TLS Handshake failed: %w",
+			errors.New("x509: certificate is valid for tezt-other.example, not "+serverName)), "a failure with no code"},
+	}
+
+	for _, given := range failures {
+		t.Run(given.name, func(t *testing.T) {
+			check, written := newStandInCheck(&standInDatabase{connectFailure: given.failure})
+
+			if reach := check.Test(context.Background()); reach != NotReached {
+				t.Fatalf("expected %q, got %q", NotReached, reach)
+			}
+
+			line := onlyLine(t, written)
+			if expected := "Database check: the database was not reached (" + given.reason + ")"; line.Level != "WARN" || line.Message != expected {
+				t.Errorf("expected a WARN line %q, got %s %q", expected, line.Level, line.Message)
+			}
+			if text := written.String(); strings.Contains(text, "tezt-server") || strings.Contains(text, serverAddress) {
+				t.Errorf("the line names the server:\n%s", text)
+			}
+		})
+	}
 }
 
 // The driver ignores the ask's time limit while it signs in, and waits on each read
@@ -454,7 +520,7 @@ func TestTheCheckWaitsOnEachReadTwiceItsTimeRatherThanTheStringsConnectionTimeou
 // SQL Server's message for a refused sign-in names the user, so its errors are
 // written by number only.
 func TestARefusedSignInIsNotReachedAndItsLineGivesOnlySQLServersErrorNumber(t *testing.T) {
-	database := &standInDatabase{signInRefusal: mssql.Error{Number: 18456, Message: "login error: Login failed for user 'tezt-user'."}}
+	database := &standInDatabase{connectFailure: mssql.Error{Number: 18456, Message: "login error: Login failed for user 'tezt-user'."}}
 	check, written := newStandInCheck(database)
 
 	if reach := check.Test(context.Background()); reach != NotReached {
