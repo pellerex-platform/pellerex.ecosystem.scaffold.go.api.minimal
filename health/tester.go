@@ -89,7 +89,7 @@ func (t *Tester) Test(ctx context.Context) {
 	for index, check := range t.checks {
 		running.Go(func() {
 			start := time.Now()
-			err := t.testCheck(ctx, check)
+			err := TestWithin(ctx, t.timeLimit, check.Test)
 			results[index] = checkResult{name: check.Name, elapsed: time.Since(start), err: err}
 		})
 	}
@@ -114,12 +114,15 @@ func (t *Tester) Test(ctx context.Context) {
 	t.mu.Unlock()
 }
 
-// testCheck runs one check and returns why it failed, or nil when it passed. A
-// check that has not answered within the time limit has failed. So has one that
-// panicked: the check reaches something outside the app, so its panic is its
-// answer and does not stop the app.
-func (t *Tester) testCheck(ctx context.Context, check Check) error {
-	ctx, cancel := context.WithTimeout(ctx, t.timeLimit)
+// TestWithin runs one test and returns why it failed, or nil when it passed. A
+// test that has not answered within the time limit has failed, even when what it
+// calls does not give up when ctx is done. So has one that panicked: the test
+// reaches something outside the app, so its panic is its answer and does not stop
+// the app. The health test runs each check with it, and so does the database
+// check (package databasecheck), whose SQL Server driver does not give up while it
+// signs in.
+func TestWithin(ctx context.Context, timeLimit time.Duration, test func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeLimit)
 	defer cancel()
 
 	answer := make(chan error, 1)
@@ -129,14 +132,14 @@ func (t *Tester) testCheck(ctx context.Context, check Check) error {
 				answer <- fmt.Errorf("panicked: %v", recovered)
 			}
 		}()
-		answer <- check.Test(ctx)
+		answer <- test(ctx)
 	}()
 
 	select {
 	case err := <-answer:
 		return err
 	case <-ctx.Done():
-		return fmt.Errorf("did not answer within %d ms", t.timeLimit.Milliseconds())
+		return fmt.Errorf("did not answer within %d ms", timeLimit.Milliseconds())
 	}
 }
 

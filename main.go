@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"RepoUniqueNormalisedIdentifier/config"
+	"RepoUniqueNormalisedIdentifier/databasecheck"
 	"RepoUniqueNormalisedIdentifier/handlers"
 	"RepoUniqueNormalisedIdentifier/health"
 	"RepoUniqueNormalisedIdentifier/middleware"
@@ -107,8 +108,13 @@ func main() {
 	healthTestContext, stopHealthTest := context.WithCancel(ctx)
 	go healthTester.Run(healthTestContext)
 
+	// The database check, which Pellerex's move job asks before it moves the app's compute
+	// to its other cloud. It is not part of the health test: a database that is down never
+	// restarts the app's copies or takes them out of traffic.
+	databaseCheck := databasecheck.New(cfg.Secrets.DbConnectionString, logger)
+
 	// Initialize Gin router
-	router := newRouter(cfg, logger, healthTester)
+	router := newRouter(cfg, logger, healthTester, databaseCheck)
 
 	// Create HTTP server with proper timeouts
 	server := &http.Server{
@@ -164,7 +170,7 @@ func main() {
 // span's trace id. LoggingMiddleware sits outside RecoveryMiddleware, so a panic
 // is turned into a 500 before the request line is written and a request that
 // crashed still gets its "HTTP request" record.
-func newRouter(cfg *config.Config, logger *slog.Logger, healthTester *health.Tester) *gin.Engine {
+func newRouter(cfg *config.Config, logger *slog.Logger, healthTester *health.Tester, databaseCheck *databasecheck.Check) *gin.Engine {
 	router := gin.New()
 
 	// Add middleware. A call to a health address gets no span: Application Insights
@@ -192,6 +198,9 @@ func newRouter(cfg *config.Config, logger *slog.Logger, healthTester *health.Tes
 		healthRoutes.GET("/startup", handlers.StartupHealthCheck(healthTester))
 		healthRoutes.GET("/live", handlers.LivenessHealthCheck(healthTester))
 		healthRoutes.GET("/ready", handlers.ReadinessHealthCheck(healthTester))
+		// Not a probe: only Pellerex's move job asks it, rarely, so its call keeps its
+		// request line and span, which say when a move was refused and why.
+		healthRoutes.GET("/database", handlers.DatabaseHealthCheck(databaseCheck))
 	}
 
 	// API v1 endpoints (at root level)
