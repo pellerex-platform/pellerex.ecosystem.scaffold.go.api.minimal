@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
@@ -133,15 +134,20 @@ func (server *silentServer) connectionsTaken() int {
 
 // standInDatabase stands in for SQL Server: it answers every query with one row
 // holding 1, and keeps the queries it was sent and how many connections are open.
+// Given a sign-in refusal, it refuses every sign-in with it instead.
 type standInDatabase struct {
 	mu              sync.Mutex
 	queries         []string
 	openConnections int
+	signInRefusal   error
 }
 
 func (database *standInDatabase) Connect(context.Context) (driver.Conn, error) {
 	database.mu.Lock()
 	defer database.mu.Unlock()
+	if database.signInRefusal != nil {
+		return nil, database.signInRefusal
+	}
 	database.openConnections++
 	return &standInConnection{database: database}, nil
 }
@@ -442,5 +448,24 @@ func TestTheCheckWaitsOnEachReadTwiceItsTimeRatherThanTheStringsConnectionTimeou
 
 	if settings.ConnTimeout != 10*time.Second {
 		t.Errorf("expected each read to wait 10 seconds at most, it waits %v", settings.ConnTimeout)
+	}
+}
+
+// SQL Server's message for a refused sign-in names the user, so its errors are
+// written by number only.
+func TestARefusedSignInIsNotReachedAndItsLineGivesOnlySQLServersErrorNumber(t *testing.T) {
+	database := &standInDatabase{signInRefusal: mssql.Error{Number: 18456, Message: "login error: Login failed for user 'tezt-user'."}}
+	check, written := newStandInCheck(database)
+
+	if reach := check.Test(context.Background()); reach != NotReached {
+		t.Fatalf("expected %q, got %q", NotReached, reach)
+	}
+
+	line := onlyLine(t, written)
+	if line.Level != "WARN" || line.Message != "Database check: the database was not reached (SQL error 18456)" {
+		t.Errorf("expected a WARN line giving SQL Server's error by number, got %s %q", line.Level, line.Message)
+	}
+	if strings.Contains(written.String(), "tezt-user") {
+		t.Errorf("the line names the user:\n%s", written.String())
 	}
 }

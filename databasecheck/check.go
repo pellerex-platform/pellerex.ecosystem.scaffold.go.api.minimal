@@ -136,9 +136,9 @@ func openConnection(connector driver.Connector) *sql.DB {
 }
 
 // Test asks the database for one row within the time limit. A failed check writes
-// one warning line saying why; only that line says why, since the reach it returns
-// is one word. A check that passed writes nothing: the call's request line says
-// it.
+// one warning line saying why (failureReason); only that line says why, since the
+// reach it returns is one word. A check that passed writes nothing: the call's
+// request line says it.
 //
 // When the time is up the answer is given at once, even while the driver still
 // waits on a database that does not answer as it signs in.
@@ -160,8 +160,22 @@ func (check *Check) Test(ctx context.Context) Reach {
 		return NotReached
 	}
 
-	check.logger.WarnContext(ctx, fmt.Sprintf("Database check: the database was not reached (%v)", err))
+	check.logger.WarnContext(ctx, fmt.Sprintf("Database check: the database was not reached (%s)", failureReason(err)))
 	return NotReached
+}
+
+// failureReason says why a check failed without a name the database sent. SQL
+// Server's own messages can name the user (a refused sign-in, 18456), the server
+// or the caller's address (a refused firewall, 40615), so its errors are given by
+// number only, as SQL error 18456. A failure on the way to the server (refused, no
+// answer, a name not found) keeps the driver's text, which names no user or
+// password.
+func failureReason(err error) string {
+	var sqlServerError mssql.Error
+	if errors.As(err, &sqlServerError) {
+		return fmt.Sprintf("SQL error %d", sqlServerError.Number)
+	}
+	return err.Error()
 }
 
 // query sends the check's one query and reads its one row.
