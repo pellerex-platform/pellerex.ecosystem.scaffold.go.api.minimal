@@ -38,6 +38,12 @@ volumeMounts:
 logging:
   directory: /var/log/app
 
+# The address of the shard's node collector, where the app sends its traces over OTLP gRPC (on
+# AWS http://otel-collector.monitoring:4317). Empty, as here: the app sends to the collector beside
+# it (otelCollector below) exactly as before. Set: the app sends its traces, and only its traces,
+# to the node collector instead, and nothing to the collector beside it.
+nodeCollectorEndpoint: ""
+
 # OpenTelemetry Collector sidecar — delivers OTLP (traces/metrics/logs) to Azure
 # Application Insights. This is the App Insights leg for Go (no in-process AI SDK,
 # GO-D7). To use a shared cluster gateway instead of a per-pod sidecar, set

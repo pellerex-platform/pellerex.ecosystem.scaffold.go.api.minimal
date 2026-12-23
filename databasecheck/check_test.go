@@ -19,6 +19,7 @@ import (
 
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // testPassword is the password in every test connection string. No log line may
@@ -220,13 +221,13 @@ func (row *oneRowHoldingOne) Next(values []driver.Value) error {
 // newStandInCheck returns a check of the stand-in database, opened as New opens SQL Server's.
 func newStandInCheck(database *standInDatabase) (*Check, *bytes.Buffer) {
 	logger, written := newTestLogger()
-	return &Check{logger: logger, timeLimit: checkTimeLimit, hasDatabase: true, connection: openConnection(database)}, written
+	return &Check{logger: logger, timeLimit: checkTimeLimit, hasDatabase: true, connection: openConnection(database), tracer: tracenoop.NewTracerProvider().Tracer(tracerName)}, written
 }
 
 func TestAnAppWithoutAConnectionStringAnswersThatItHasNoDatabase(t *testing.T) {
 	logger, written := newTestLogger()
 
-	if reach := New("", logger).Test(context.Background()); reach != NoDatabase {
+	if reach := New("", logger, tracenoop.NewTracerProvider()).Test(context.Background()); reach != NoDatabase {
 		t.Errorf("expected %q, got %q", NoDatabase, reach)
 	}
 	if written.Len() != 0 {
@@ -272,7 +273,7 @@ func TestADatabaseThatRefusesTheConnectionIsNotReachedAndItsLineGivesOnlyTheSyst
 	connectionString := connectionStringFor(refusingAddress(t))
 	logger, written := newTestLogger()
 
-	if reach := New(connectionString, logger).Test(context.Background()); reach != NotReached {
+	if reach := New(connectionString, logger, tracenoop.NewTracerProvider()).Test(context.Background()); reach != NotReached {
 		t.Fatalf("expected %q, got %q", NotReached, reach)
 	}
 
@@ -361,7 +362,7 @@ func TestADatabaseThatDoesNotAnswerIsNotReachedOnceItsTimeIsUp(t *testing.T) {
 			server := newSilentServer(t)
 			connectionString := writeConnectionString(server.listener.Addr().String())
 			logger, written := newTestLogger()
-			check := newCheck(connectionString, logger, 200*time.Millisecond)
+			check := newCheck(connectionString, logger, tracenoop.NewTracerProvider(), 200*time.Millisecond)
 
 			for ask := 1; ask <= 2; ask++ {
 				start := time.Now()
@@ -409,7 +410,7 @@ func TestAConnectionStringTheDriverCannotReadIsNotReachedAndItsLineQuotesNothing
 	connectionString := "sqlserver://tezt-user:" + testPassword + "@127.0.0.1:not-a-port?database=tezt-orders"
 	logger, written := newTestLogger()
 
-	if reach := New(connectionString, logger).Test(context.Background()); reach != NotReached {
+	if reach := New(connectionString, logger, tracenoop.NewTracerProvider()).Test(context.Background()); reach != NotReached {
 		t.Fatalf("expected %q, got %q", NotReached, reach)
 	}
 
@@ -421,7 +422,7 @@ func TestAConnectionStringTheDriverCannotReadIsNotReachedAndItsLineQuotesNothing
 }
 
 func TestEachAskGivesTheDatabaseFiveSeconds(t *testing.T) {
-	check := New(connectionStringFor("127.0.0.1:1433"), slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	check := New(connectionStringFor("127.0.0.1:1433"), slog.New(slog.NewJSONHandler(io.Discard, nil)), tracenoop.NewTracerProvider())
 
 	if check.timeLimit != 5*time.Second {
 		t.Errorf("expected the database to have 5 seconds, it has %v", check.timeLimit)
@@ -450,7 +451,7 @@ func TestAConnectionStringLackingItsServerDatabaseUserOrPasswordIsNotReached(t *
 			connectionString := strings.Join(parts, ";") + ";Encrypt=True;"
 			logger, written := newTestLogger()
 
-			if reach := New(connectionString, logger).Test(context.Background()); reach != NotReached {
+			if reach := New(connectionString, logger, tracenoop.NewTracerProvider()).Test(context.Background()); reach != NotReached {
 				t.Fatalf("expected %q, got %q", NotReached, reach)
 			}
 

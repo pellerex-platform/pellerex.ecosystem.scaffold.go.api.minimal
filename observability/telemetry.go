@@ -18,10 +18,38 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // ShutdownFunc flushes and stops the telemetry pipeline. Always safe to call.
 type ShutdownFunc func(context.Context) error
+
+// Telemetry is what Init set up.
+type Telemetry struct {
+	// Shutdown flushes and stops what Init started. Always safe to call.
+	Shutdown ShutdownFunc
+	// LogsExported is true when the logs pipeline is up, so the logger also sends its
+	// records over OTLP, to the collector beside the app and on to Application Insights.
+	LogsExported bool
+	// OutgoingCalls records the client spans of the app's own outgoing calls, the
+	// database check's query among them: the node collector's tracer provider when the
+	// shard names one, and one that records nothing otherwise, so Application Insights
+	// receives exactly what it did before.
+	OutgoingCalls trace.TracerProvider
+}
+
+// shutdownTimeLimit is how long a shutdown waits for what is still queued to leave.
+const shutdownTimeLimit = 5 * time.Second
+
+// newTelemetryThatSendsNothing returns the Telemetry of an app that sends nothing: no
+// exporter, nothing to stop, and no client spans.
+func newTelemetryThatSendsNothing() Telemetry {
+	return Telemetry{
+		Shutdown:      func(context.Context) error { return nil },
+		OutgoingCalls: tracenoop.NewTracerProvider(),
+	}
+}
 
 // Config is the subset of application configuration the telemetry bootstrap needs.
 type Config struct {
@@ -49,28 +77,34 @@ type Config struct {
 // OTEL_EXPORTER_OTLP_HEADERS) env vars to route via an OpenTelemetry Collector
 // running the azuremonitorexporter instead.
 //
+// On a shard that names its node collector (OTEL_EXPORTER_OTLP_ENDPOINT with
+// OTEL_EXPORTER_OTLP_PROTOCOL=grpc beside it, from nodeCollectorEndpoint in the
+// chart's values files), the app sends its traces, and only its traces, to that
+// collector over gRPC instead (nodecollector.go).
+//
 // NOTE (GO-D7): confirm the exact ingestion transport at build time — Azure
 // Monitor direct OTLP ingestion vs. an OTel Collector sidecar — and finalise the
 // exporter endpoint/auth accordingly. The connection-string token is the single
 // config input either way.
 //
-// The returned bool reports whether the pipeline was enabled, so the caller can
-// decide whether to attach the Azure Monitor logs sink to its logger.
-func Init(ctx context.Context, cfg Config) (ShutdownFunc, bool, error) {
-	noop := func(context.Context) error { return nil }
-
+// The returned Telemetry's LogsExported says whether the logs pipeline is up, so
+// the caller can decide whether to attach the Azure Monitor logs sink to its
+// logger. On an error it is the Telemetry of an app that sends nothing, safe to
+// use as it is.
+func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 	// Send the OTel SDK's OWN diagnostics (export failures, warnings) to stderr,
 	// deliberately NOT through the app logger — so a telemetry export error can
 	// never re-enter the logs bridge and amplify into a feedback loop. Application
 	// logs still go to stdout (+ Azure Monitor via the bridge).
 	routeOTelDiagnosticsToStderr()
 
-	endpointConfigured := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != ""
+	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	endpointConfigured := endpoint != ""
 	if strings.TrimSpace(cfg.AppInsightsConnectionStr) == "" && !endpointConfigured {
 		if cfg.Logger != nil {
 			cfg.Logger.Info("Telemetry disabled: no App Insights connection string / OTLP endpoint configured")
 		}
-		return noop, false, nil
+		return newTelemetryThatSendsNothing(), nil
 	}
 
 	res, err := resource.New(ctx,
@@ -81,27 +115,31 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, bool, error) {
 		),
 	)
 	if err != nil {
-		return noop, false, err
+		return newTelemetryThatSendsNothing(), err
+	}
+
+	if namesNodeCollector(endpoint) {
+		return initNodeCollectorTraces(ctx, endpoint, res, cfg.Logger)
 	}
 
 	traceOpts, metricOpts, logOpts := exporterOptions(cfg.AppInsightsConnectionStr, endpointConfigured)
 
 	traceExp, err := otlptracehttp.New(ctx, traceOpts...)
 	if err != nil {
-		return noop, false, err
+		return newTelemetryThatSendsNothing(), err
 	}
 
 	metricExp, err := otlpmetrichttp.New(ctx, metricOpts...)
 	if err != nil {
 		_ = traceExp.Shutdown(ctx)
-		return noop, false, err
+		return newTelemetryThatSendsNothing(), err
 	}
 
 	logExp, err := otlploghttp.New(ctx, logOpts...)
 	if err != nil {
 		_ = traceExp.Shutdown(ctx)
 		_ = metricExp.Shutdown(ctx)
-		return noop, false, err
+		return newTelemetryThatSendsNothing(), err
 	}
 
 	tracerProvider := sdktrace.NewTracerProvider(
@@ -127,7 +165,7 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, bool, error) {
 	}
 
 	shutdown := func(ctx context.Context) error {
-		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeLimit)
 		defer cancel()
 		return errors.Join(
 			tracerProvider.Shutdown(shutdownCtx),
@@ -135,7 +173,7 @@ func Init(ctx context.Context, cfg Config) (ShutdownFunc, bool, error) {
 			loggerProvider.Shutdown(shutdownCtx),
 		)
 	}
-	return shutdown, true, nil
+	return Telemetry{Shutdown: shutdown, LogsExported: true, OutgoingCalls: newTelemetryThatSendsNothing().OutgoingCalls}, nil
 }
 
 // routeOTelDiagnosticsToStderr points the OTel SDK's internal logger and error
