@@ -25,10 +25,9 @@ import (
 // The shard's node collector. A shard that names one (AWS today) runs an OpenTelemetry
 // collector for customer apps only, at http://customer-apps-collector.monitoring:4317. It
 // takes traces and log lines over OTLP gRPC, and only over gRPC, and writes each app's
-// records to that app's own store, which the portal's Logs page reads (decision MC-D4, plan
-// step 1533). It takes no figures, so none go to it. The chart names it with
-// nodeCollectorEndpoint in the values files, written into OTEL_EXPORTER_OTLP_ENDPOINT with
-// OTEL_EXPORTER_OTLP_PROTOCOL=grpc beside it.
+// records to that app's own store, which the portal's Logs page reads. It takes no figures,
+// so none go to it. The chart names it with nodeCollectorEndpoint in the values files,
+// written into OTEL_EXPORTER_OTLP_ENDPOINT with OTEL_EXPORTER_OTLP_PROTOCOL=grpc beside it.
 
 const (
 	// nodeCollectorProtocol is the OTEL_EXPORTER_OTLP_PROTOCOL the chart sets beside the

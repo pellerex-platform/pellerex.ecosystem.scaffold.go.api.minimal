@@ -31,9 +31,9 @@ type recordLimits struct {
 }
 
 // nodeCollectorLimits, with maxRecordsPerCall, keep a call to the node collector under the
-// 4 MB it takes. They are the same in all five API templates (plan step 1534). One rare case
-// can still go over, and is accepted: 50 records that each hold a full text, a full stack
-// and five more values at their limit.
+// 4 MB it takes. They are the same in all five API templates. One rare case can still go
+// over, and is accepted: 50 records that each hold a full text, a full stack and five more
+// values at their limit.
 var nodeCollectorLimits = recordLimits{longText: 32_768, value: 4_096}
 
 // cutMark ends every value that was cut.
