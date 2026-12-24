@@ -22,21 +22,28 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
+	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc"
 )
 
-// standInNodeCollector stands in for the shard's node collector: an OTLP trace
-// receiver over gRPC, the one protocol the node collector takes. It keeps every
-// batch it was sent, and counts the connections made to it.
+// standInNodeCollector stands in for the shard's node collector: an OTLP receiver of
+// traces and log lines over gRPC, the one protocol the node collector takes. It keeps
+// every batch it was sent, and counts the connections made to it. Like the real one it
+// refuses a call over 4 MB whole: that is the most a gRPC server takes when not told
+// otherwise.
 type standInNodeCollector struct {
 	collectortrace.UnimplementedTraceServiceServer
 	address     string
 	mu          sync.Mutex
 	batches     []*collectortrace.ExportTraceServiceRequest
+	lineBatches []*collectorlogs.ExportLogsServiceRequest
 	connections int
+	// refusesLines makes it keep the lines it is sent and then answer that it refused
+	// them.
+	refusesLines bool
 }
 
 func newStandInNodeCollector(t *testing.T) *standInNodeCollector {
@@ -48,6 +55,7 @@ func newStandInNodeCollector(t *testing.T) *standInNodeCollector {
 	collector := &standInNodeCollector{address: listener.Addr().String()}
 	server := grpc.NewServer()
 	collectortrace.RegisterTraceServiceServer(server, collector)
+	collectorlogs.RegisterLogsServiceServer(server, standInLineReceiver{collector: collector})
 	go func() { _ = server.Serve(&countingListener{Listener: listener, collector: collector}) }()
 	t.Cleanup(server.Stop)
 	return collector
@@ -165,8 +173,17 @@ const questionText = "tezt-email=someone%40example.com"
 const callsOutPath = "/v1/tezt-calls-out"
 
 // newRouterWithTelemetry starts the app's telemetry as main does, in the staging
-// environment, and returns the real router with the route that calls out.
+// environment, and returns the real router with the route that calls out. The app's log
+// level is error.
 func newRouterWithTelemetry(t *testing.T) (*gin.Engine, observability.Telemetry) {
+	t.Helper()
+	router, telemetry, _ := newAppWithTelemetry(t, "error")
+	return router, telemetry
+}
+
+// newAppWithTelemetry does the same at the given log level, and also returns the app's
+// logger.
+func newAppWithTelemetry(t *testing.T, logLevel string) (*gin.Engine, observability.Telemetry, *slog.Logger) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	keepGlobalTelemetry(t)
@@ -183,12 +200,12 @@ func newRouterWithTelemetry(t *testing.T) (*gin.Engine, observability.Telemetry)
 		t.Fatalf("the telemetry did not start: %v", err)
 	}
 
-	logger, closeLogger := observability.NewLogger(observability.LogConfig{Level: "error", ServiceName: serviceName, Environment: "staging", OTelEnabled: telemetry.LogsExported})
+	logger, closeLogger := observability.NewLogger(observability.LogConfig{Level: logLevel, ServiceName: serviceName, Environment: "staging", OTelEnabled: telemetry.LogsExported})
 	t.Cleanup(closeLogger)
 	healthTester := health.NewTester(logger)
 	healthTester.Test(context.Background())
 
-	cfg := &config.Config{Environment: "staging", Port: "8080", LogLevel: "error"}
+	cfg := &config.Config{Environment: "staging", Port: "8080", LogLevel: logLevel}
 	router := newRouter(cfg, logger, healthTester, databasecheck.New("", logger, telemetry.OutgoingCalls))
 	router.GET(callsOutPath, func(c *gin.Context) {
 		request, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, c.Query("target"), nil)
@@ -200,7 +217,7 @@ func newRouterWithTelemetry(t *testing.T) (*gin.Engine, observability.Telemetry)
 		response.Body.Close()
 		c.Status(response.StatusCode)
 	})
-	return router, telemetry
+	return router, telemetry, logger
 }
 
 // On a shard that names its node collector, one request through the app sends the
@@ -306,15 +323,16 @@ func TestTracesGoToTheCollectorBesideTheAppAsBefore_WhenTheShardNamesNoNodeColle
 }
 
 // A node collector that takes the connection and never answers never slows or fails
-// a request: the spans wait in a queue the requests never wait on. A pod that stops
-// still stops within the time it gives the telemetry.
+// a request: the spans and the log lines wait in queues the requests never wait on. A
+// pod that stops still stops within the time it gives the telemetry.
 func TestRequestsAnswerAtOnce_WhenTheNodeCollectorDoesNotAnswer(t *testing.T) {
 	silent := newSilentListener(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+silent)
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-	router, telemetry := newRouterWithTelemetry(t)
+	router, telemetry, _ := newAppWithTelemetry(t, "info")
 
-	// More requests than the span queue holds (2048), so the full queue is passed too.
+	// More requests than the span queue and the line queue hold (2048 each), so the full
+	// queues are passed too: each request makes one span and two lines.
 	var slowest time.Duration
 	for range 3000 {
 		started := time.Now()

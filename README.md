@@ -155,6 +155,8 @@ go-gin.api.scaffold.minimal/
 ├── main.go                       # Application entry point and router
 ├── main_test.go                  # Router, logging and reply header tests
 ├── chart_test.go                 # Helm chart tests (checks, sizes, writable /tmp)
+├── traces_test.go                # What the app's traces hold, and where they go
+├── log_lines_test.go             # What the app's log lines hold, and where they go
 ├── go.mod                        # Go module definition
 ├── go.sum                        # Go module checksums
 ├── Dockerfile                    # Build, unit-test and runtime stages
@@ -175,7 +177,7 @@ go-gin.api.scaffold.minimal/
 ├── health/                       # Health test
 │   └── tester.go                # Runs the checks once a minute, keeps the result
 ├── middleware/                   # HTTP middleware
-│   └── middleware.go            # Request logging, panic recovery, no-store, CORS
+│   └── middleware.go            # Request name, request logging, panic recovery, no-store, CORS
 ├── observability/                # Logs, traces and metrics (OpenTelemetry)
 ├── secrets/                      # Secret management
 │   └── secrets.go               # Secret loading (key-per-file mount)
@@ -402,7 +404,8 @@ Structured logging via Go's stdlib `log/slog`, fanned out to:
    `logging.file_directory`, pruned after `retention_days`. Under the read-only root filesystem the
    directory is a writable `emptyDir` volume (`/var/log/app`) mounted by the Helm chart.
 3. **Azure Application Insights** — every record is bridged to OpenTelemetry logs and exported
-   (alongside traces + metrics) to App Insights.
+   (alongside traces + metrics) to App Insights. On a shard that names its node collector (AWS), the
+   same bridge sends the records there instead (see The shard's node collector).
 
 Every record is enriched with `service.name`, `service.version`, `deployment.environment`. The
 minimum level is config-driven.
@@ -436,18 +439,37 @@ point `OTEL_EXPORTER_OTLP_ENDPOINT` at the gateway service.
 
 ### The shard's node collector (MC-D4)
 On a shard that names its node collector (`nodeCollectorEndpoint` in the values files: empty in every
-values file here, `http://otel-collector.monitoring:4317` on AWS), the chart gives the app
-`OTEL_EXPORTER_OTLP_ENDPOINT` with that address and `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, and the app
-sends its traces, and only its traces, there over OTLP gRPC (`observability/nodecollector.go`): the
-server span of each request, a client span for each call made with `http.DefaultClient`, and one for
-the database check's query. A client the app builds itself shows its calls once its transport is
-wrapped with `otelhttp.NewTransport`. No span holds query text: each address is cut at the question
-mark. The database check's span names SQL Server, the server, its port and the database, which the
+values file here, `http://customer-apps-collector.monitoring:4317` on AWS, the collector for customer
+apps), the chart gives the app `OTEL_EXPORTER_OTLP_ENDPOINT` with that address and
+`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, and the app sends its traces and its log lines there over OTLP gRPC
+(`observability/nodecollector.go`). The collector writes them to the app's own store, which the
+Pellerex portal's Logs page reads. With the address empty, none of this runs: the app sends to the
+collector beside it, as above.
+
+**The traces** are the server span of each request, a client span for each call made with
+`http.DefaultClient`, and one for the database check's query. A client the app builds itself shows
+its calls once its transport is wrapped with `otelhttp.NewTransport`. No span holds query text: each
+address is cut at the question mark. The database check's span names SQL Server, the server, its port and the database, which the
 dependency map draws the app's edge to its database from, and never the user, the password or the
-driver's text: a failed query's span gives the failure's code alone. Every trace is kept. Log lines stay on stdout and in the files,
-and nothing goes to the collector beside the app. A collector that does not answer never slows a
-request: spans wait in a queue the requests never wait on. With the address empty, nothing changes:
-the app sends to the collector beside it, as above.
+driver's text: a failed query's span gives the failure's code alone. Every trace is kept.
+
+**The log lines** are the ones the console shows, from `log_level` up, with the same text and names.
+They still go to the console and the files too.
+
+**Every record names its request.** The request's own span, each line logged with the request's
+context, and the span of each call made out with it carry `RequestOperation`: the method and the
+route, such as `GET /v1/orders/{id}`, never the address as it was called. The Logs page finds and
+groups records by it. A call that matches no route carries its method alone, and a line written
+outside a request carries no name. The console and the files do not hold it.
+
+**What one send holds.** The collector takes at most 4 MB in one call and refuses a larger one whole,
+so the app sends at most 50 lines or spans in a call (`observability/sendablerecords.go`). A line's
+text and its `exception.stacktrace` are cut at 32,768 bytes, and any other value at 4,096; a cut value
+ends in `[cut]`. Bytes that are no UTF-8, as an address such as `/v1/%ff` holds, are replaced.
+
+**The app never waits for the collector.** Spans and lines wait in queues the requests never wait on.
+When the collector does not answer, a full queue drops records. What is still held is sent as the app
+stops, within 5 seconds.
 
 ### Logging settings
 | Setting | config.{env}.json | Env var | Default |

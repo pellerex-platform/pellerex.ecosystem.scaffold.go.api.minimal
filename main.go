@@ -66,10 +66,10 @@ func main() {
 	}
 
 	// Initialise OpenTelemetry → Azure Monitor (traces + metrics + logs, GO-D7/G6),
-	// or, on a shard that names its node collector, traces alone to that collector.
+	// or, on a shard that names its node collector, traces and logs to that collector.
 	// Auto-disabled when no connection string / OTLP endpoint is configured (e.g.
 	// local development). telemetry.LogsExported controls whether the logger also
-	// ships to App Insights. On an error, telemetry sends nothing.
+	// ships there. On an error, telemetry sends nothing.
 	telemetry, err := observability.Init(ctx, observability.Config{
 		ServiceName:              serviceName,
 		ServiceVersion:           serviceVersion,
@@ -82,8 +82,8 @@ func main() {
 	}
 
 	// Final config-driven logger fanned out across all sinks: console (stdout) +
-	// daily-rolling files + (when enabled) Azure Monitor. Level from config,
-	// enriched with service + environment.
+	// daily-rolling files + (when enabled) Azure Monitor or the shard's node collector.
+	// Level from config, enriched with service + environment.
 	logger, logCleanup := observability.NewLogger(observability.LogConfig{
 		Level:          cfg.LogLevel,
 		ServiceName:    serviceName,
@@ -165,13 +165,21 @@ func main() {
 
 // newRouter builds the gin engine with its middleware and routes.
 //
-// The middleware order matters. otelgin is outermost: it starts the request's
-// span, and every log call made with the request's context below it carries that
-// span's trace id. LoggingMiddleware sits outside RecoveryMiddleware, so a panic
-// is turned into a 500 before the request line is written and a request that
-// crashed still gets its "HTTP request" record.
+// The middleware order matters. otelgin is outermost, but for the request's name on a
+// shard that names its node collector: it starts the request's span, and every log call
+// made with the request's context below it carries that span's trace id.
+// LoggingMiddleware sits outside RecoveryMiddleware, so a panic is turned into a 500
+// before the request line is written and a request that crashed still gets its
+// "HTTP request" record.
 func newRouter(cfg *config.Config, logger *slog.Logger, healthTester *health.Tester, databaseCheck *databasecheck.Check) *gin.Engine {
 	router := gin.New()
+
+	// On a shard that names its node collector, the request's name goes on its records
+	// there. It is put in the request's context before otelgin starts the request's span,
+	// so the span carries it too.
+	if observability.SendsToNodeCollector() {
+		router.Use(middleware.NameRequestOperation())
+	}
 
 	// Add middleware. A call to a health address gets no span: Application Insights
 	// keeps each request's span as a request record, and the health test writes its

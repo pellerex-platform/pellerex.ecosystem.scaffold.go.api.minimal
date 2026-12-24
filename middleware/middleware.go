@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"RepoUniqueNormalisedIdentifier/config"
@@ -44,6 +45,49 @@ var healthPaths = map[string]bool{
 // main.go), which Application Insights would keep as a request record.
 func IsHealthPath(path string) bool {
 	return healthPaths[path]
+}
+
+// NameRequestOperation puts the name of the request being served in its context: its
+// method and its route, such as GET /v1/orders/{id}. The records sent to the shard's node
+// collector carry it (observability.WithRequestOperation), and the portal's Logs page finds
+// and groups an app's records by it.
+//
+// The name never holds the address as it was called, which can hold an id or a person's
+// details and would make one name for each call. A call that matches no route is named by
+// its method alone. gin finds the route before any middleware runs, so every line written
+// while a request is served can carry the name.
+//
+// Register it BEFORE otelgin, so the request's own span starts with the name in its context.
+func NameRequestOperation() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		operation := c.Request.Method
+		if route := c.FullPath(); route != "" {
+			operation += " " + routeWithBraces(route, c.Params)
+		}
+		c.Request = c.Request.WithContext(observability.WithRequestOperation(c.Request.Context(), operation))
+
+		c.Next()
+	}
+}
+
+// routeWithBraces returns gin's route with its parameters written in braces, the one form
+// all five API templates name a route in: /v1/orders/:id becomes /v1/orders/{id}, and the
+// catch-all /v1/files/*path becomes /v1/files/{path}. A parameter always runs to the end
+// of its segment. A colon that is part of the address itself (/v1/orders\:batch, which gin
+// hands over without its backslash) names no parameter of the call and stays.
+func routeWithBraces(route string, parameters gin.Params) string {
+	segments := strings.Split(route, "/")
+	for index, segment := range segments {
+		mark := strings.LastIndexAny(segment, ":*")
+		if mark < 0 {
+			continue
+		}
+		name := segment[mark+1:]
+		if _, isParameter := parameters.Get(name); isParameter {
+			segments[index] = segment[:mark] + "{" + name + "}"
+		}
+	}
+	return strings.Join(segments, "/")
 }
 
 // LoggingMiddleware logs each request completion with slog, enriched with a
