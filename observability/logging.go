@@ -71,13 +71,9 @@ func NewLogger(cfg LogConfig) (*slog.Logger, func()) {
 	if cfg.OTelEnabled {
 		// Reads the global LoggerProvider that Init installed → Azure Monitor, or the
 		// shard's node collector.
-		var bridge slog.Handler = otelslog.NewHandler(cfg.ServiceName)
-		if SendsToNodeCollector() {
-			// The bridge has no level of its own: it sends every line, debug lines too,
-			// whatever the config says.
-			bridge = &minimumLevelHandler{next: bridge, level: level}
-		}
-		handlers = append(handlers, bridge)
+		// The bridge has no level of its own: it sends every line, debug lines too,
+		// whatever the config says.
+		handlers = append(handlers, &minimumLevelHandler{next: otelslog.NewHandler(cfg.ServiceName), level: level})
 	}
 
 	logger := slog.New(&correlationHandler{next: newFanoutHandler(handlers...)}).With(

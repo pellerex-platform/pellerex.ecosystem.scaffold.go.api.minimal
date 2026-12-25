@@ -360,6 +360,24 @@ func TestLineBelowTheAppsLogLevel_IsNotSent_WhenTheShardNamesACollector(t *testi
 	}
 }
 
+// The same holds for a line on its way to Application Insights.
+func TestLineBelowTheAppsLogLevel_IsNotSent_WhenTheShardNamesNoNodeCollector(t *testing.T) {
+	collector := newStandInBesideTheApp(t)
+	_, telemetry, logger := newAppWithTelemetry(t, "info")
+
+	logger.Debug("below, debug")
+	logger.Info("at the level")
+	stopTelemetry(t, telemetry)
+
+	lines := collector.lines()
+	onlyLine(t, lines, "at the level")
+	for _, line := range lines {
+		if line.text() == "below, debug" {
+			t.Error("a debug line of an app at the level info was sent")
+		}
+	}
+}
+
 // A panic in a request arrives as one line with its type, message and stack, in
 // OpenTelemetry's own names. A Go error holds no stack, so a line that logs one carries
 // its type and message.
@@ -694,10 +712,9 @@ func TestRecordsStayAsTheyWere_WhenTheShardNamesNoNodeCollector(t *testing.T) {
 	}
 }
 
-// One call to an address with a broken character, which any caller can make, loses no
-// record: not its own, and not those of the calls sent with it. The library refuses to
-// send a call that holds such a character, and all its records with it.
-func TestRecordsOfEveryCall_Arrive_WhenOneAddressHoldsABrokenCharacter(t *testing.T) {
+// Bytes that are no text are replaced wherever a line or a span holds them, so a record
+// can always be sent.
+func TestBytesThatAreNoText_AreReplacedInEveryRecord_WhenTheShardNamesACollector(t *testing.T) {
 	collector := newStandInNodeCollector(t)
 	nameCollector(t, collector)
 	router, telemetry, logger := newAppWithTelemetry(t, "info")
@@ -731,6 +748,31 @@ func TestRecordsOfEveryCall_Arrive_WhenOneAddressHoldsABrokenCharacter(t *testin
 	}
 	if ids := stringAttribute(read.Attributes, "ids"); ids != `["a\ufffdb"]` {
 		t.Errorf("the list with the broken character arrived as %q", ids)
+	}
+}
+
+// The same holds on the way to Application Insights.
+func TestBytesThatAreNoText_AreReplacedInEveryRecord_WhenTheShardNamesNoNodeCollector(t *testing.T) {
+	collector := newStandInBesideTheApp(t)
+	router, telemetry, _ := newAppWithTelemetry(t, "info")
+
+	call(router, http.MethodGet, "/v1/hello")
+	call(router, http.MethodGet, "/v1/"+url.PathEscape("a\xffb"))
+	stopTelemetry(t, telemetry)
+
+	arrived := map[string]int{}
+	for _, line := range collector.lines() {
+		if line.text() == "HTTP request" {
+			arrived["line "+stringAttribute(line.Attributes, "RequestPath")]++
+		}
+	}
+	for _, span := range collector.spans() {
+		arrived["span "+stringAttribute(span.span.Attributes, "url.path")]++
+	}
+	for _, expected := range []string{"line /v1/hello", "line /v1/a\ufffdb", "span /v1/hello", "span /v1/a\ufffdb"} {
+		if arrived[expected] != 1 {
+			t.Errorf("the %q arrived %d times, expected once among %v", expected, arrived[expected], arrived)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -12,14 +13,12 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
-// Every log line and every span sent to the shard's node collector goes through this file
-// on its way out, so that no record can lose the others it is sent with:
+// Every log line and every span the app sends goes through this file on its way out, so
+// that a record can always be sent:
 //
-//   - A long value is cut (recordLimits), because the collector refuses a call over 4 MB
-//     whole.
-//   - Bytes that are no UTF-8 are replaced. The library refuses to send a call that holds
-//     any, and all its records are lost with it. One request for an address such as
-//     /v1/%ff, which any caller can make, would be enough.
+//   - A long value sent to the shard's node collector is cut (recordLimits), because that
+//     collector refuses a call over 4 MB whole.
+//   - Bytes that are no text (no UTF-8) are replaced.
 
 // recordLimits is the most bytes the values of one record are sent with, as UTF-8 and with
 // the mark of a cut value included.
@@ -35,6 +34,10 @@ type recordLimits struct {
 // over, and is accepted: 50 records that each hold a full text, a full stack and five more
 // values at their limit.
 var nodeCollectorLimits = recordLimits{longText: 32_768, value: 4_096}
+
+// uncutRecords is for the records sent to the collector beside the app, which keep every
+// value whole.
+var uncutRecords = recordLimits{longText: math.MaxInt, value: math.MaxInt}
 
 // cutMark ends every value that was cut.
 const cutMark = "[cut]"

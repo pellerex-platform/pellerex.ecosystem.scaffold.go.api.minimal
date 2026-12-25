@@ -408,7 +408,9 @@ Structured logging via Go's stdlib `log/slog`, fanned out to:
    same bridge sends the records there instead (see The shard's node collector).
 
 Every record is enriched with `service.name`, `service.version`, `deployment.environment`. The
-minimum level is config-driven.
+minimum level is config-driven, and a line below it goes to none of the three. In what is sent to
+Application Insights or to the node collector, bytes that are no text (no UTF-8) are replaced, so a
+record can always be sent.
 
 **Every request has a correlation id.** A caller's `X-Correlation-Id` is taken as sent when it is at
 most 128 characters of ASCII letters, digits, hyphens, underscores and dots. Any other, or none, is
@@ -465,7 +467,7 @@ outside a request carries no name. The console and the files do not hold it.
 **What one send holds.** The collector takes at most 4 MB in one call and refuses a larger one whole,
 so the app sends at most 50 lines or spans in a call (`observability/sendablerecords.go`). A line's
 text and its `exception.stacktrace` are cut at 32,768 bytes, and any other value at 4,096; a cut value
-ends in `[cut]`. Bytes that are no UTF-8, as an address such as `/v1/%ff` holds, are replaced.
+ends in `[cut]`.
 
 **The app never waits for the collector.** Spans and lines wait in queues the requests never wait on.
 When the collector does not answer, a full queue drops records. What is still held is sent as the app

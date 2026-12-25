@@ -144,7 +144,7 @@ func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 	}
 
 	tracerProvider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(traceExp),
+		sdktrace.WithBatcher(sendableSpanExporter{SpanExporter: traceExp, limits: uncutRecords}),
 		sdktrace.WithResource(res),
 	)
 	meterProvider := sdkmetric.NewMeterProvider(
@@ -152,7 +152,7 @@ func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 		sdkmetric.WithResource(res),
 	)
 	loggerProvider := sdklog.NewLoggerProvider(
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExp)),
+		sdklog.WithProcessor(sendableLineProcessor{Processor: sdklog.NewBatchProcessor(logExp), limits: uncutRecords}),
 		sdklog.WithResource(res),
 	)
 
