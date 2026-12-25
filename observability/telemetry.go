@@ -30,7 +30,8 @@ type Telemetry struct {
 	// Shutdown flushes and stops what Init started. Always safe to call.
 	Shutdown ShutdownFunc
 	// LogsExported is true when the logs pipeline is up, so the logger also sends its
-	// records over OTLP, to the collector beside the app and on to Application Insights.
+	// records over OTLP: to the node collector when the shard names one, and otherwise to
+	// the collector beside the app and on to Application Insights.
 	LogsExported bool
 	// OutgoingCalls records the client spans of the app's own outgoing calls, the
 	// database check's query among them: the node collector's tracer provider when the
@@ -79,8 +80,8 @@ type Config struct {
 //
 // On a shard that names its node collector (OTEL_EXPORTER_OTLP_ENDPOINT with
 // OTEL_EXPORTER_OTLP_PROTOCOL=grpc beside it, from nodeCollectorEndpoint in the
-// chart's values files), the app sends its traces, and only its traces, to that
-// collector over gRPC instead (nodecollector.go).
+// chart's values files), the app sends its traces and its log lines to that collector
+// over gRPC instead (nodecollector.go).
 //
 // NOTE (GO-D7): confirm the exact ingestion transport at build time — Azure
 // Monitor direct OTLP ingestion vs. an OTel Collector sidecar — and finalise the
@@ -88,14 +89,14 @@ type Config struct {
 // config input either way.
 //
 // The returned Telemetry's LogsExported says whether the logs pipeline is up, so
-// the caller can decide whether to attach the Azure Monitor logs sink to its
+// the caller can decide whether to attach the OpenTelemetry logs sink to its
 // logger. On an error it is the Telemetry of an app that sends nothing, safe to
 // use as it is.
 func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 	// Send the OTel SDK's OWN diagnostics (export failures, warnings) to stderr,
 	// deliberately NOT through the app logger — so a telemetry export error can
 	// never re-enter the logs bridge and amplify into a feedback loop. Application
-	// logs still go to stdout (+ Azure Monitor via the bridge).
+	// logs still go to stdout (+ Azure Monitor, or the node collector, via the bridge).
 	routeOTelDiagnosticsToStderr()
 
 	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -118,8 +119,8 @@ func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 		return newTelemetryThatSendsNothing(), err
 	}
 
-	if namesNodeCollector(endpoint) {
-		return initNodeCollectorTraces(ctx, endpoint, res, cfg.Logger)
+	if SendsToNodeCollector() {
+		return initNodeCollector(ctx, endpoint, res, cfg.Logger)
 	}
 
 	traceOpts, metricOpts, logOpts := exporterOptions(cfg.AppInsightsConnectionStr, endpointConfigured)
@@ -143,7 +144,7 @@ func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 	}
 
 	tracerProvider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(traceExp),
+		sdktrace.WithBatcher(sendableSpanExporter{SpanExporter: traceExp, limits: uncutRecords}),
 		sdktrace.WithResource(res),
 	)
 	meterProvider := sdkmetric.NewMeterProvider(
@@ -151,7 +152,7 @@ func Init(ctx context.Context, cfg Config) (Telemetry, error) {
 		sdkmetric.WithResource(res),
 	)
 	loggerProvider := sdklog.NewLoggerProvider(
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExp)),
+		sdklog.WithProcessor(sendableLineProcessor{Processor: sdklog.NewBatchProcessor(logExp), limits: uncutRecords}),
 		sdklog.WithResource(res),
 	)
 

@@ -24,7 +24,9 @@ type LogConfig struct {
 	Environment    string
 	// OTelEnabled adds an Azure Monitor sink (records exported via the OTel logs
 	// bridge) alongside stdout — the capability parity for Serilog's
-	// ApplicationInsights sink. Set true only once Init has stood up the pipeline.
+	// ApplicationInsights sink. On a shard that names its node collector, the same
+	// bridge sends the records there instead (nodecollector.go). Set true only once
+	// Init has stood up the pipeline.
 	OTelEnabled bool
 
 	// FileEnabled adds daily-rolling text + JSON file sinks under FileDirectory
@@ -36,9 +38,9 @@ type LogConfig struct {
 
 // NewLogger builds a slog.Logger fanned out across the Serilog-equivalent sinks:
 // structured JSON to stdout (console, always); daily-rolling text + JSON files
-// under FileDirectory (when FileEnabled); and Azure Monitor via the OpenTelemetry
-// logs bridge (when OTelEnabled). Every record is enriched with
-// service.name/version + deployment.environment (the standing enrichers), a record
+// under FileDirectory (when FileEnabled); and Azure Monitor, or the shard's node
+// collector, via the OpenTelemetry logs bridge (when OTelEnabled). Every record is
+// enriched with service.name/version + deployment.environment (the standing enrichers), a record
 // logged with a request's context also carries that request's correlation id, and the
 // minimum level is config-driven. The returned func flushes/closes the file
 // sinks and must be called on shutdown (no-op when no files are open).
@@ -67,8 +69,11 @@ func NewLogger(cfg LogConfig) (*slog.Logger, func()) {
 	}
 
 	if cfg.OTelEnabled {
-		// Reads the global LoggerProvider that Init installed → Azure Monitor.
-		handlers = append(handlers, otelslog.NewHandler(cfg.ServiceName))
+		// Reads the global LoggerProvider that Init installed → Azure Monitor, or the
+		// shard's node collector.
+		// The bridge has no level of its own: it sends every line, debug lines too,
+		// whatever the config says.
+		handlers = append(handlers, &minimumLevelHandler{next: otelslog.NewHandler(cfg.ServiceName), level: level})
 	}
 
 	logger := slog.New(&correlationHandler{next: newFanoutHandler(handlers...)}).With(
@@ -153,6 +158,29 @@ func (h *correlationHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 func (h *correlationHandler) WithGroup(name string) slog.Handler {
 	return &correlationHandler{next: h.next.WithGroup(name)}
+}
+
+// minimumLevelHandler passes on only the records at its level or above, for a handler
+// that takes every level.
+type minimumLevelHandler struct {
+	next  slog.Handler
+	level slog.Level
+}
+
+func (h *minimumLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.level && h.next.Enabled(ctx, level)
+}
+
+func (h *minimumLevelHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.next.Handle(ctx, r)
+}
+
+func (h *minimumLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &minimumLevelHandler{next: h.next.WithAttrs(attrs), level: h.level}
+}
+
+func (h *minimumLevelHandler) WithGroup(name string) slog.Handler {
+	return &minimumLevelHandler{next: h.next.WithGroup(name), level: h.level}
 }
 
 // fanoutHandler dispatches each record to every wrapped handler — the slog

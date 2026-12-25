@@ -494,8 +494,8 @@ func renderAppSettings(t *testing.T, nodeCollectorEndpoint string, collectorBesi
 	return rendered.String()
 }
 
-// The app sends its traces to the shard's node collector, over gRPC, only on a shard
-// that names one. Every values file leaves the address empty, so every pod keeps
+// The app sends its traces and log lines to the shard's node collector, over gRPC, only on
+// a shard that names one. Every values file leaves the address empty, so every pod keeps
 // sending to the collector beside it, exactly as before; the AWS values name it.
 func TestAppSendsToTheNodeCollectorOverGRPC_OnlyWhenTheShardNamesOne(t *testing.T) {
 	for _, environment := range []string{"production", "staging", "qualityassurance"} {
@@ -508,11 +508,11 @@ func TestAppSendsToTheNodeCollectorOverGRPC_OnlyWhenTheShardNamesOne(t *testing.
 		}
 	}
 
-	toTheNodeCollector := "            - name: OTEL_EXPORTER_OTLP_ENDPOINT\n              value: \"http://otel-collector.monitoring:4317\"\n" +
+	toTheNodeCollector := "            - name: OTEL_EXPORTER_OTLP_ENDPOINT\n              value: \"http://customer-apps-collector.monitoring:4317\"\n" +
 		"            - name: OTEL_EXPORTER_OTLP_PROTOCOL\n              value: \"grpc\"\n"
 	toTheCollectorBesideTheApp := "            - name: OTEL_EXPORTER_OTLP_ENDPOINT\n              value: \"http://localhost:4318\"\n"
 
-	named := renderAppSettings(t, "http://otel-collector.monitoring:4317", true)
+	named := renderAppSettings(t, "http://customer-apps-collector.monitoring:4317", true)
 	if !strings.Contains(named, toTheNodeCollector) || strings.Contains(named, "localhost:4318") {
 		t.Errorf("with the node collector named, the app is not pointed at it over gRPC alone:\n%s", named)
 	}

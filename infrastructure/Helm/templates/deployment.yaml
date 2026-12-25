@@ -122,8 +122,8 @@ spec:
           env:
             {{- if .Values.nodeCollectorEndpoint }}
             # The shard names its node collector (nodeCollectorEndpoint): the app sends its
-            # traces, and only its traces, there over OTLP gRPC, the one protocol it takes, and
-            # nothing to the collector beside it (observability/nodecollector.go).
+            # traces and log lines there over OTLP gRPC, the one protocol it takes, and nothing
+            # to the collector beside it (observability/nodecollector.go).
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.nodeCollectorEndpoint | quote }}
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
