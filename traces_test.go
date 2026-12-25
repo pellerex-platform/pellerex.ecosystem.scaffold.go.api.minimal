@@ -292,6 +292,8 @@ func TestTracesGoToTheCollectorBesideTheAppAsBefore_WhenTheShardNamesNoNodeColle
 	t.Cleanup(besideTheApp.Close)
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", besideTheApp.URL)
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "")
+	// The image builder sets this in every step of a build, and it wins over the address above.
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	transportBefore := http.DefaultClient.Transport
 
 	router, telemetry := newRouterWithTelemetry(t)
