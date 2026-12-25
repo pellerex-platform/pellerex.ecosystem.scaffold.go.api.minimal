@@ -636,6 +636,8 @@ func newStandInBesideTheApp(t *testing.T) *standInBesideTheApp {
 	t.Cleanup(server.Close)
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "")
+	// The image builder sets this in every step of a build, and it wins over the address above.
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	return collector
 }
 
