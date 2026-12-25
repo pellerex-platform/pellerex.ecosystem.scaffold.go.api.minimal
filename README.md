@@ -188,6 +188,7 @@ go-gin.api.scaffold.minimal/
 │   └── run-docker.sh            # Docker deployment runner
 ├── infrastructure/               # Deployment
 │   ├── Helm/                    # Kubernetes Helm chart and one values file per environment
+│   ├── aws/secret-provider-class-*.yaml  # The same secrets for an app that runs on AWS
 │   ├── azure-containers-pipelines.yml  # Azure DevOps pipeline
 │   └── secret-provider-class-*.yaml    # Key Vault mount per environment
 └── .github/                      # CI/CD pipelines
@@ -214,6 +215,7 @@ Run `./start/setup-secrets.sh` to create one file per secret under `~/.pellerex/
 - Azure Key Vault, mounted into the pod by the Secrets Store CSI driver as tmpfs files at `/mnt/secrets-store` (key-per-file) — the Go equivalent of .NET's `AddKeyPerFile`.
 - tmpfs only: secrets never touch etcd or the process environment.
 - `infrastructure/secret-provider-class-*.yaml` names the vault (tokenised per env) and the secrets the app reads, never their values. EngineeringOps fills in the list of secrets when it makes the app: Environment, a starter secret it puts in every vault, and DbConnectionString when a database is made with the app. An app made without a vault does not mount these files, so it reads no vault secret. The values themselves never appear in the repo or image.
+- `infrastructure/aws/secret-provider-class-*.yaml` lists the same secrets for an app that runs on AWS. They come from AWS Secrets Manager, in files with the same names, so the app's code stays the same.
 
 ## 🐳 Docker Deployment
 
