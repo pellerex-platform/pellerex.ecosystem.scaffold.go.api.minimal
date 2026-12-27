@@ -181,6 +181,7 @@ go-gin.api.scaffold.minimal/
 ├── observability/                # Logs, traces and metrics (OpenTelemetry)
 ├── secrets/                      # Secret management
 │   └── secrets.go               # Secret loading (key-per-file mount)
+├── acceptance-tests/             # Black-box tests of the running app, a Go module of their own; no part of the app or its image
 ├── start/                        # Local scripts
 │   ├── setup-environment.sh     # Complete environment setup
 │   ├── setup-secrets.sh         # Secret management setup
@@ -369,6 +370,23 @@ go tool cover -html=coverage.out -o coverage.html
 ```
 
 Every build, on GitHub and on Azure DevOps, runs these tests in the Dockerfile's `unit-tests` stage and keeps their results (JUnit XML) and line coverage (Cobertura XML) as the `test-coverage` artifact, which Pellerex shows on the app's Test Coverage tab. A failing test stops the build, so no image is published.
+
+### Acceptance Tests
+
+`acceptance-tests/` holds the app's acceptance tests: black-box tests that call the running app over HTTP, as any client does, and never import its code. They are a Go module of their own, so nothing they use reaches the app or its image, and `go test ./...` at the root still runs the unit tests alone.
+
+- **The machinery is one library.** `cdn.pellerex.com/golang/testing`, Pellerex's testing library for Go, holds in its `acceptance` package the client the tests call the app with, set-up and tear-down, the program that runs the tests, the checks every run makes, and the adapter that writes the result file. `acceptance-tests/go.mod` names its version, so moving to a new version is `go get` with that version in `acceptance-tests/`. It takes no other module.
+- **Every test has a type**, and the folder its file is in is the type: `release/`, `acceptance/`, or `shared/` for a test of both. Release tests are the only ones that ever run against a deployed copy, so they must be safe on live: light, and touching only data they create. Acceptance tests run only against a local copy. A test file anywhere else in `acceptance-tests/`, or a test in a file whose name does not end in `_test.go`, makes the run an error.
+- **Every test has a name of its own.** The result file keeps a test by its name alone, so two tests with one name, even in different folders, make the run an error. A subtest is a test of its own there.
+- **Run a set** against a running copy of the app, with the Go version of `acceptance-tests/go.mod` or a later one installed:
+  ```bash
+  acceptance-tests/run.sh --type Acceptance --target http://localhost:<port-number> --out result.json
+  ```
+  It ends with 0 when every test passed, 1 when a test failed, and 2 when the run itself broke. The result file holds every test with every request it sent and every response it got, with secrets taken out. The first run fetches the library from Pellerex's public address, with no sign-in; when it cannot be fetched or built, the run ends with 2 and Go's errors, and no result file. A panic, `os.Exit` or `log.Fatal` in a test ends every test of its folder, so it makes the run an error that names the test.
+- **Call the app** with `acceptance.NewClient(t)`, using paths without a leading slash, such as `v1/hello`. When the run has a credential, a folder of files named in `ACCEPTANCE_TESTS_CREDENTIALS`, the client sends it.
+- **Set-up and tear-down.** Name each record a test creates with `acceptance.NameRecord(t, "kind")`, create it through the app's API, and register how to remove it with `acceptance.RemoveAfterTest(t, name, ...)`. Tear-down removes it after the test, even when the test fails. A record it could not remove fails the test, and the run's result names it, so it can be found by the run's id and removed by hand.
+- **Examples:** one Release test (`release/correlation_id_test.go`), one Acceptance test (`acceptance/health_routes_test.go`), and one of both (`shared/sample_route_test.go`).
+- **`standup.yaml`** tells the stand-up tool how to start this app in a container for a local run.
 
 ### Manual Testing
 ```bash
