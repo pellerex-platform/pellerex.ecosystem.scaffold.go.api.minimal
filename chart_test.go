@@ -338,6 +338,44 @@ func TestAutoscaler_ActsOnEverySettingTheValuesFilesGiveIt(t *testing.T) {
 	}
 }
 
+// Kubernetes allows 63 characters in the name of a volume and of a container. The
+// vault's volume has a fixed name, as it only has to be unique in the app's own pod,
+// and the container's name is cut. The app here has 40 characters, and its app space too.
+func TestNames_FitWhatKubernetesAllows_WhenTheAppAndItsAppSpaceHaveLongNames(t *testing.T) {
+	const longestName = 63
+	longAppName := strings.Repeat("a", 40) + "-" + strings.Repeat("b", 40)
+
+	for _, environment := range []string{"production", "staging", "qualityassurance"} {
+		values, err := os.ReadFile("infrastructure/Helm/values." + environment + ".yaml")
+		if err != nil {
+			t.Fatalf("cannot read the %s values file: %v", environment, err)
+		}
+
+		vaultVolumeNames := 0
+		for _, line := range strings.Split(strings.ReplaceAll(string(values), "RepoUniqueNormalisedIdentifier", longAppName), "\n") {
+			name, found := strings.CutPrefix(strings.TrimSpace(line), "- name: ")
+			name = strings.Trim(name, `"`)
+			if found && len(name) > longestName {
+				t.Errorf("the %s values file has the name %s, of %d characters", environment, name, len(name))
+			}
+			if found && name == "keyvault-volume" {
+				vaultVolumeNames++
+			}
+		}
+		if vaultVolumeNames != 2 {
+			t.Errorf("the %s values file names the vault's volume %d times, expected 2: the volume and its mount", environment, vaultVolumeNames)
+		}
+	}
+
+	chart, err := os.ReadFile("infrastructure/Helm/templates/deployment.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the chart: %v", err)
+	}
+	if !strings.Contains(string(chart), "\n        - name: {{ .Chart.Name | trunc 63 | trimSuffix \"-\" }}\n") {
+		t.Error("the app container's name is not cut to 63 characters")
+	}
+}
+
 // The pod carries no Kubernetes token: the app and its collector never call the
 // Kubernetes API, and the vault is read with the node's own identity
 // (useVMManagedIdentity in the secret-provider-class files). The setting sits in the
