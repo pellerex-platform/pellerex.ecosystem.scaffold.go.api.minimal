@@ -564,3 +564,29 @@ func TestAppSendsToTheNodeCollectorOverGRPC_OnlyWhenTheShardNamesOne(t *testing.
 		t.Errorf("with no node collector named and the collector beside the app off, the app is still given an address:\n%s", neither)
 	}
 }
+
+// The release file names what the cluster installs the app as, once for each
+// environment. The setup fills the mark in with the app's own name, hyphens kept,
+// so no two apps of an app space are installed under one name.
+func TestApp_IsInstalledUnderANameOfItsOwn_WhenReleasedToEachEnvironment(t *testing.T) {
+	content, err := os.ReadFile(".github/workflows/cd.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the release file: %v", err)
+	}
+
+	installedNames := 0
+	for line := range strings.Lines(string(content)) {
+		setting := strings.TrimSpace(line)
+		if !strings.HasPrefix(setting, "helm_release_name") {
+			continue
+		}
+		installedNames++
+		if expected := `helm_release_name: "<managed-service-name>-app"`; setting != expected {
+			t.Errorf("the release file has the line %s, expected %s", setting, expected)
+		}
+	}
+
+	if installedNames != 3 {
+		t.Errorf("the release file names the app %d times, expected once for each of the 3 environments", installedNames)
+	}
+}
